@@ -1,7 +1,7 @@
 /* CMD-ZERO — service worker: guarda os arquivos do jogo para jogar offline.
  * Mude CACHE ao publicar uma versão nova, para os jogadores receberem a atualização.
  */
-const CACHE = "cmd-zero-v4";
+const CACHE = "cmd-zero-v6";
 const FILES = [
   "./",
   "./index.html",
@@ -14,11 +14,18 @@ const FILES = [
   "./icons/icon.svg",
   "./icons/icon-192.png",
   "./icons/icon-512.png",
+  "./icons/icon-maskable-512.png",
   "./icons/apple-touch-icon.png"
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  // cache: "reload" ignora o cache HTTP (o GitHub Pages guarda arquivos por 10 min),
+  // senão uma versão nova poderia ser instalada com arquivos velhos.
+  e.waitUntil(
+    caches.open(CACHE)
+      .then((c) => c.addAll(FILES.map((u) => new Request(u, { cache: "reload" }))))
+      .then(() => self.skipWaiting())
+  );
 });
 
 self.addEventListener("activate", (e) => {
@@ -29,16 +36,29 @@ self.addEventListener("activate", (e) => {
   );
 });
 
-// Rede primeiro (pega atualizações), cache como reserva (funciona offline).
+// Cache primeiro (abre na hora, mesmo com internet ruim) e atualiza em segundo plano.
 self.addEventListener("fetch", (e) => {
-  if (e.request.method !== "GET" || new URL(e.request.url).origin !== location.origin) return;
-  e.respondWith(
-    fetch(e.request)
+  const req = e.request;
+  if (req.method !== "GET" || new URL(req.url).origin !== location.origin) return;
+  e.respondWith((async () => {
+    const cache = await caches.open(CACHE);
+    const cached = await cache.match(req, { ignoreSearch: true });
+    const network = fetch(req)
       .then((res) => {
-        const copy = res.clone();
-        caches.open(CACHE).then((c) => c.put(e.request, copy));
+        if (res && res.ok && res.type === "basic") cache.put(req, res.clone());
         return res;
       })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }))
-  );
+      .catch(() => null);
+    if (cached) {
+      e.waitUntil(network);
+      return cached;
+    }
+    const res = await network;
+    if (res) return res;
+    if (req.mode === "navigate") {
+      const page = await cache.match("./index.html");
+      if (page) return page;
+    }
+    return Response.error();
+  })());
 });

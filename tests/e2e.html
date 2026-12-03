@@ -81,59 +81,135 @@ Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquist
   D.getElementById("cmdInput").value = "";
 
   // ---------- 3. Resolver as 120 fases só com o que o terminal mostra ----------
-  const MODES = { facil: "all", medio: "win", dificil: "linux", mago: "win" };
+  const MODES = { facil: "all", medio: "win", dificil: "win", mago: "linux" };
+  const upper = (t) => String(t).trim().toUpperCase();
+  // Entra numa sessão ssh: comando + senha
+  const sshLogin = (user, host, pass) => {
+    out(`ssh ${user}@${host}`);
+    out(pass);
+    check(D.getElementById("promptPrefix").textContent.startsWith(user + "@"), `ssh: não entrou em ${host} como ${user}`);
+  };
   const solvers = {
     envSum: (C) => { const e = out(C.env); return `${after(out(`${C.read} nota.txt`).split("\n")[0]).replace("PREFIXO=", "")}-${calc(`${envOf(e, "VALOR_1")}+${envOf(e, "VALOR_2")}`)}`; },
-    hiddenProd: (C) => { out(C.la); const [a, b] = nums(out(`${C.read} .segredo.txt`)); return `CHAVE-${calc(`${a}*${b}`)}`; },
-    grepLog: (C) => { const m = out(`${C.grep} DADO registro.log`).match(/palavra=(\w+) numero=(\d+)/); return `${m[1]}_${m[2]}`; },
-    rev: (C) => `REV-${after(out("rev inverso.txt"))}`,
+    rev: () => `REV-${out("rev inverso.txt")}`,
+    rot13: () => `DEC-${out("rot13 cifra.txt")}`,
     seqAdd: (C) => { const n = nums(out(`${C.read} serie.txt`)); return `SEQ-${n[2] + (n[2] - n[1])}`; },
+    grepLog: (C) => { const m = out(`${C.grep} DADO registro.log`).match(/palavra=(\w+) numero=(\d+)/); return `${m[1]}_${m[2]}`; },
+    hiddenProd: (C) => { out(C.la); const [a, b] = nums(out(`${C.read} .segredo.txt`)); return `CHAVE-${calc(`${a}*${b}`)}`; },
     twoParts: (C) => { const a = after(out(`${C.read} parte1.txt`)); out(C.la); return `${a}-${after(out(`${C.read} .parte2.txt`))}`; },
-    rot13: () => `DEC-${after(out("rot13 cifra.txt"))}`,
+    netPing: (C) => {
+      const names = out(`${C.read} servidores.txt`).split("\n").filter((l) => l.endsWith(".lan"));
+      const alive = names.filter((n) => /[^0-9]0% (de perda|packet loss)/.test(out(`ping ${n}`)));
+      check(alive.length === 1, `netPing: ${alive.length} servidores responderam`);
+      return `VIVO-${upper(alive[0].replace(".lan", ""))}`;
+    },
     pastas: (C) => { out(C.ls); out("cd cofre"); out(C.ls); out("cd fundo"); check(CZ.cwd === "cofre/fundo", "cd não entrou em cofre/fundo"); return `PASTA-${after(out(`${C.read} senha.txt`))}`; },
-    envDiff: (C) => { const e = out(C.env); return `CONTA-${envOf(e, "BASE")}-${calc(`${envOf(e, "A")}+${envOf(e, "B")}-${envOf(e, "C")}`)}`; },
-    grepCount: (C) => `ERROS-${nums(out(C.count("ERRO", "eventos.log"))).pop()}`,
-    acrostic: (C) => `ACR-${out(`${C.read} poema.txt`).split("\n").map((l) => l[0]).join("")}`,
+
+    acrostic: (C) => { out(C.la); return `ACR-${(out(`${C.read} poema1.txt`) + "\n" + out(`${C.read} .poema2.txt`)).split("\n").map((l) => l[0]).join("")}`; },
+    seqSquare: (C) => { const r = Math.sqrt(Number(envOf(out(C.env), "N4"))) + 1; return `QUAD-${calc(`${r}*${r}`)}`; },
+    morse: () => `MORSE-${out("morse radio.txt")}`,
     binary: (C) => `BIN-${calc("0b" + after(out(`${C.read} binario.txt`)))}`,
-    rot13Hidden: (C) => { out(C.la); return `R13-${after(out("rot13 .msg.txt"))}`; },
-    seqSquare: (C) => { const n = nums(out(`${C.read} quadrados.txt`)); const r = Math.sqrt(n[3]) + 1; return `QUAD-${r * r}`; },
-    twoPartsRev: (C) => { const a = after(out(`${C.read} parte1.txt`).split("\n")[0]); out(C.la); return `TROCA-${a}-${after(out("rev .parte2.txt"))}`; },
-    morse: () => `MORSE-${after(out("morse radio.txt"))}`,
+    grepCount: (C) => `ERROS-${nums(out(C.count("ERRO", "eventos.log"))).pop()}`,
+    envDiff: (C) => { const e = out(C.env); return `CONTA-${envOf(e, "BASE")}-${calc(`${envOf(e, "A")}+${envOf(e, "B")}-${envOf(e, "C")}`)}`; },
+    rot13Hidden: (C) => { out(C.la); return `R13-${out("rot13 .msg.txt")}`; },
+    twoPartsRev: (C) => { const a = after(out(`${C.read} parte1.txt`).split("\n")[0]); out(C.la); return `TROCA-${a}-${out("rev .parte2.txt")}`; },
     timestamp: (C) => { const h = envOf(out(C.env), "HORA_SUSPEITA"); return `HORA-${out(`${C.grep} ${h} acesso.log`).match(/usuario=(\w+)/)[1]}`; },
-    caesar: (C) => { const k = envOf(out(C.env), "DESLOCAMENTO"); return `CES-${after(out(`caesar -${k} cesar.txt`))}`; },
-    base64: () => `B64-${after(out("base64 -d dados.b64"))}`,
-    seqMul: (C) => { const n = nums(out(`${C.read} geo.txt`)); return `GEO-${n[2] * (n[2] / n[1])}`; },
-    hexWord: () => `HEX-${after(out("unhex hex.txt"))}`,
-    chain: (C) => { const e = out(C.env); const f = out(`${C.read} ${envOf(e, "ALVO")}`).split("\n")[0]; return `TRILHA-${after(out(`rot13 ${after(f)}`))}-${envOf(e, "CODIGO")}`; },
-    acrosticRev: (C) => `INV-${out(`${C.read} poema.txt`).split("\n").map((l) => l[0]).reverse().join("")}`,
+    netDns: (C) => {
+      const alias = envOf(out(C.env), "SERVIDOR");
+      const real = out(`nslookup ${alias}`).match(/nome canônico = (\S+?)\.?$/m)[1];
+      const ttl = out(`ping ${real}`).match(/ttl=(\d+)/i)[1];
+      return `DNS-${upper(real.split(".")[0])}-${ttl}`;
+    },
+
+    base64: (C) => { out(C.la); return `B64-${out("base64 -d .dados.b64")}`; },
+    hexWord: () => `HEX-${out("unhex hex.txt")}`,
+    seqMulHex: (C) => { const n = out(`${C.read} geo.txt`).match(/0x[0-9A-F]+/g).map((h) => Number(calc(h))); return `GEO-${n[2] * (n[2] / n[1])}`; },
     binSum: (C) => { const b = out(`${C.read} bits.txt`).match(/[01]{3,}/g); return `SOMA-${calc(`0b${b[0]} + 0b${b[1]}`)}`; },
+    caesar: (C) => { const k = envOf(out(C.env), "DESLOCAMENTO"); return `CES-${out(`caesar -${k} cesar.txt`)}`; },
     permissoes: (C) => { const name = out(C.ll).split("\n").find((l) => l.startsWith("-rwx")).trim().split(/\s+/).pop(); return `EXEC-${out(`${C.read} ${name}`).split(" ").pop()}`; },
-    b64rot: () => `DUPLA-${after(out(`rot13 ${after(out("base64 -d cofre.dat"))}`))}`,
-    fib: (C) => { const n = nums(out(`${C.read} fib.txt`)); return `FIB-${n[3] + n[4]}`; },
-    caesarHidden: (C) => { out(C.la); const k = nums(out(`${C.read} .chave.txt`))[0]; return `MSG-${after(out(`caesar -${k} msg.txt`))}`; },
-    hexNum: (C) => { const m = out(`${C.grep} CHK sistema.log`).match(/ref=(\w+) valor=(0x\w+)/); return `CHK-${after(out(`rev ${m[1]}`))}-${calc(m[2])}`; },
+    netPort: (C) => {
+      const host = envOf(out(C.env), "ALVO");
+      const port = out(`nmap ${host}`).split("\n").map((l) => parseInt(l, 10)).find((p) => p && p !== 22 && p !== 80);
+      const enc = out(`nc ${host} ${port}`).match(/CHAVE \(ROT13\): (\w+)/)[1];
+      return `PORTA-${port}-${out(`rot13 ${enc}`)}`;
+    },
+    chain: (C) => { const e = out(C.env); const f = out(`${C.read} ${envOf(e, "ALVO")}`).split("\n")[0]; return `TRILHA-${out(`rot13 ${after(f)}`)}-${envOf(e, "CODIGO")}`; },
+    netCurl: (C) => {
+      const site = envOf(out(C.env), "SITE").replace(/\/$/, "");
+      const path = out(`curl ${site}/`).match(/painel antigo em (\S+)/)[1];
+      const token = out(`curl ${site}${path}`).match(/token=([^<\s]+)/)[1];
+      return `WEB-${out(`base64 -d ${token}`)}`;
+    },
+    logTop: (C) => {
+      const top = out(`${C.grep} FALHA auth.log | cut -d' ' -f7 | sort | uniq -c | sort -nr | head -n 1`).trim().split(/\s+/);
+      check(Number(top[0]) >= 9, `logTop: contagem ${top[0]}`);
+      return `ATAQUE-${top[1].replace(/\./g, "-")}`;
+    },
+
+    xor: (C) => `XOR-${out(`xor ${envOf(out(C.env), "CHAVE_XOR")} bytes.txt`)}`,
+    fibBin: (C) => { const n = after(out(`${C.read} fib.txt`)).match(/[01]+/g).map((b) => Number(calc("0b" + b))); return `FIB-${n[3] + n[4]}`; },
+    triple: (C) => `TRIPLA-${out(`${C.read} nexo.dat | base64 -d | rot13 | rev`)}`,
+    caesarHidden: (C) => { out(C.la); const k = nums(out(`${C.read} .chave.txt`))[0]; return `MSG-${out(`caesar -${k} msg.txt`)}`; },
+    hexNum: (C) => { const m = out(`${C.grep} CHK sistema.log`).match(/ref=(\w+) valor=(0x\w+)/); return `CHK-${out(`rev ${m[1]}`)}-${calc(m[2])}`; },
     chain3: (C) => {
       const f1 = envOf(out(C.env), "INICIO");
       const c1 = out(`${C.read} ${f1}`);
-      const w1 = after(out(`unhex ${after(c1.split("\n")[0])}`));
+      const w1 = out(`unhex ${after(c1.split("\n")[0])}`);
       const f2 = c1.match(/arquivo: (\S+)/)[1];
-      return `LAB-${w1}-${after(out(`base64 -d ${f2}`))}`;
+      return `LAB-${w1}-${out(`base64 -d ${f2}`)}`;
     },
-    revRot: () => `NEXO-${after(out(`rev ${after(out("rot13 nexo.txt"))}`))}`,
-    xor: (C) => `XOR-${after(out(`xor ${envOf(out(C.env), "CHAVE_XOR")} bytes.txt`))}`,
+    netSsh: (C) => {
+      const host = envOf(out(C.env), "ALVO");
+      out(C.la);
+      const cred = out(`${C.read} .credenciais`);
+      const user = cred.match(/usuario: (\S+)/)[1];
+      const pass = out(`base64 -d ${cred.match(/senha \(base64\): (\S+)/)[1]}`);
+      sshLogin(user, host, pass);
+      check(out("ls -a").includes(".flag"), "netSsh: .flag não aparece no servidor");
+      const w = out("unhex .flag");
+      out("exit");
+      check(!D.getElementById("promptPrefix").textContent.includes("@" + host.split(".")[0]), "netSsh: exit não saiu");
+      return `SSH-${w}`;
+    },
     deepdir: (C) => {
       for (const d of [".sistema", ".nucleo", ".cofre"]) {
         check(out(C.la).includes(d + "/"), `deepdir: ${d}/ não aparece com ${C.la}`);
         out(`cd ${d}`);
       }
-      return `RAIZ-${after(out("morse sinal.txt"))}`;
+      return `RAIZ-${out("morse sinal.txt")}`;
+    },
+    netPivot: (C) => {
+      const a = out(`${C.read} acesso.txt`);
+      const jump = a.match(/salto: (\S+)/)[1];
+      const notes0 = out(`curl http://${jump.replace(/^salto/, "x")}/`); // ruído: host inexistente
+      check(/curl: \(6\)/.test(notes0), "netPivot: curl em host inexistente não falhou");
+      errs = errs.filter((e) => !e.includes("curl: (6)"));
+      sshLogin(a.match(/usuario: (\S+)/)[1], jump, a.match(/senha: (\S+)/)[1]);
+      const url = out("cat notas.txt").match(/http:\/\/\S+/)[0];
+      const page = out(`curl ${url}`);
+      const k = page.match(/chave_xor=(\d+)/)[1];
+      const w = out(`xor ${k} ${page.match(/dados=([\d ]+)/)[1]}`);
+      out("exit");
+      // De fora do salto o cofre não responde
+      const blocked = out(`curl ${url}`);
+      check(/inacessível/.test(blocked), "netPivot: cofre respondeu de fora do salto");
+      errs = errs.filter((e) => !e.includes("inacessível"));
+      return `PIVO-${w}`;
     }
   };
 
   const CMDS = {
     win: { ls: "dir", la: "dir /a", ll: "dir /q", read: "type", env: "set", grep: "findstr", count: (t, f) => `find /c "${t}" ${f}` },
-    unix: { ls: "ls", la: "ls -a", ll: "ls -l", read: "cat", env: "env", grep: "grep", count: (t, f) => `grep -c ${t} ${f}` }
+    unix: { ls: "ls", la: "ls -a", ll: "ls -l", read: "cat", env: "env", grep: "grep", count: (t, f) => `grep ${t} ${f} | wc -l` }
   };
+
+  // Camada extra das fases finais: descobre as pastas (ocultas) e entra nelas
+  function enterHidden(lvl, C) {
+    for (const seg of lvl.hiddenPath.split("/").filter(Boolean)) {
+      check(out(C.la).includes(seg + "/"), `${lvl.id}: pasta ${seg}/ não aparece com ${C.la}`);
+      out(`cd ${seg}`);
+    }
+  }
 
   let tierModals = 0;
   for (const tier of ["facil", "medio", "dificil", "mago"]) {
@@ -144,7 +220,7 @@ Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquist
       CZ.go(tier, lvl.index);
       errs = [];
       let ans;
-      try { ans = solvers[lvl.kind](C); } catch (e) { ans = "EXCEÇÃO " + e.message; }
+      try { enterHidden(lvl, C); ans = solvers[lvl.kind](C); } catch (e) { ans = "EXCEÇÃO " + e.message; }
       errs.forEach((e) => fails.push(`${lvl.id} (${lvl.kind}): ${e}`));
       check(ans === lvl.answer, `${lvl.id} (${lvl.kind}): derivou '${ans}', esperado '${lvl.answer}'`);
       CZ.validateAnswer(ans.toLowerCase());
@@ -162,7 +238,7 @@ Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquist
 
   // ---------- 4. Conquistas e erros/dicas ----------
   const ach = Object.keys(CZ.state.achievements);
-  ["primeiro", "tutorial", "semdica5", "perfeito10", "explorador", "radio", "imperador", "decodificador", "rico", "t_facil", "t_medio", "t_dificil", "t_mago", "arquimago", "lenda"]
+  ["primeiro", "tutorial", "semdica5", "perfeito10", "explorador", "radio", "imperador", "decodificador", "rico", "rede", "hacker", "analista", "t_facil", "t_medio", "t_dificil", "t_mago", "arquimago", "lenda"]
     .forEach((id) => check(ach.includes(id), `conquista não liberada: ${id}`));
 
   // Fase nova com erros e dicas: 1 estrela e bônus menor
@@ -217,6 +293,43 @@ Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquist
   const mid = scr.scrollTop;
   D.getElementById("cmdInput").dispatchEvent(new W.KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true, cancelable: true }));
   check(scr.scrollTop > mid, "Shift+seta para baixo não rolou o terminal");
+
+  // ---------- 7. Resposta sempre em maiúsculas ----------
+  const hi = D.getElementById("hashInput");
+  hi.value = "dec-aurora";
+  hi.dispatchEvent(new W.Event("input", { bubbles: true }));
+  check(hi.value === "DEC-AURORA", `resposta não virou maiúscula: '${hi.value}'`);
+  hi.value = "";
+
+  // ---------- 8. Tela cheia cobre a página inteira (menus e dicas ficam visíveis) ----------
+  let fsTarget = null;
+  const origReq = W.Element.prototype.requestFullscreen;
+  W.Element.prototype.requestFullscreen = function () { fsTarget = this; return Promise.resolve(); };
+  D.getElementById("btnMenu").click();
+  D.getElementById("btnFullscreen").click();
+  W.Element.prototype.requestFullscreen = origReq;
+  check(fsTarget === D.documentElement, `tela cheia pedida em <${fsTarget && fsTarget.id || fsTarget && fsTarget.tagName}>, esperado <html>`);
+  check(fsTarget && fsTarget.contains(D.getElementById("hintsModal")) && fsTarget.contains(D.getElementById("menuModal")), "modais ficam fora da tela cheia");
+  CZ.runCommand("fullscreen"); // sai (sem Fullscreen API real no teste: modo simulado)
+  CZ.runCommand("fullscreen");
+
+  // ---------- 9. Modo imersivo ----------
+  const vis = (id) => W.getComputedStyle(D.getElementById(id)).display !== "none";
+  W.Element.prototype.requestFullscreen = function () { return Promise.reject(new Error("teste")); }; // força o modo simulado
+  if (D.body.classList.contains("immersive") || D.getElementById("appRoot").classList.contains("pseudo-fullscreen")) D.getElementById("btnImmExit").click();
+  D.getElementById("btnImmersive").click();
+  await sleep(50);
+  check(D.body.classList.contains("immersive"), "imersivo: classe não aplicada");
+  check(!vis("quickCmds") && !W.getComputedStyle(D.querySelector(".topbar")).display.includes("flex"), "imersivo: topo/atalhos continuam visíveis");
+  check(vis("consoleScreen") && vis("cmdForm") && vis("hashForm"), "imersivo: terminal ou barras sumiram");
+  check(W.getComputedStyle(D.querySelector(".imm-bar")).display === "flex", "imersivo: botões flutuantes não aparecem");
+  check(D.getElementById("appRoot").classList.contains("fs-full"), "imersivo: não ocupou a tela inteira");
+  D.getElementById("btnImmHints").click();
+  check(D.getElementById("hintsModal").classList.contains("open"), "imersivo: Dicas não abriu");
+  D.getElementById("hintsModal").classList.remove("open");
+  D.getElementById("btnImmExit").click();
+  check(!D.body.classList.contains("immersive") && W.getComputedStyle(D.querySelector(".topbar")).display === "flex", "imersivo: não saiu");
+  W.Element.prototype.requestFullscreen = origReq;
 
   const res = document.getElementById("RESULT");
   res.className = fails.length ? "bad" : "ok";

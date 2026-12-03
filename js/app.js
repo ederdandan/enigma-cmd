@@ -7,7 +7,7 @@
   const SFX = window.CZAudio;
 
   const STORAGE_KEY = "cmd_zero_multios_sim_v2";
-  const LEVELS_VERSION = 4; // muda quando os enigmas mudam: zera progresso, mantém perfil
+  const LEVELS_VERSION = 5; // muda quando os enigmas mudam: zera progresso, mantém perfil
   const TIERS = LV.TIERS;
   const TIER_LABELS = { facil: "Fácil", medio: "Médio", dificil: "Difícil", mago: "Mago" };
   const AVATARS = ["[_]", "{#}", "</>", "[*]", "(o)", ">>"];
@@ -40,7 +40,7 @@
     },
     {
       t: "Como Jogar — 3/4: Ferramentas",
-      b: "rot13, rev, caesar -N, base64 -d, unhex, morse, xor e calc (aceita 0b101 e 0x1F). Quase todas aceitam um arquivo no lugar do texto: base64 -d dados.b64. Dica de celular: toque numa palavra do terminal para colocá-la na barra."
+      b: "rot13, rev, caesar -N, base64 -d, unhex, morse, xor e calc (aceita 0b101 e 0x1F). Aceitam texto, arquivo ou pipe: cat dados.b64 | base64 -d. Rede simulada: ping, nslookup, nmap, nc, curl e ssh. Dica de celular: toque numa palavra do terminal para colocá-la na barra."
     },
     {
       t: "Como Jogar — 4/4: Estrelas e Moedas",
@@ -56,7 +56,10 @@
     { id: "explorador", name: "Explorador", desc: "Resolva um enigma de pastas.", kinds: ["pastas", "deepdir"] },
     { id: "radio", name: "Radioamador", desc: "Traduza código Morse.", kinds: ["morse", "deepdir"] },
     { id: "imperador", name: "Imperador", desc: "Quebre uma cifra de César.", kinds: ["caesar", "caesarHidden"] },
-    { id: "decodificador", name: "Decodificador", desc: "Decodifique Base64.", kinds: ["base64", "b64rot", "chain3"] },
+    { id: "decodificador", name: "Decodificador", desc: "Decodifique Base64.", kinds: ["base64", "triple", "chain3", "netCurl"] },
+    { id: "rede", name: "Administrador de Rede", desc: "Resolva um enigma de rede (ping, DNS, portas).", kinds: ["netPing", "netDns", "netPort"] },
+    { id: "hacker", name: "Acesso Remoto", desc: "Entre num servidor por SSH.", kinds: ["netSsh", "netPivot"] },
+    { id: "analista", name: "Caçador de Logs", desc: "Encontre o atacante com pipes.", kinds: ["logTop"] },
     { id: "rico", name: "Cofre Cheio", desc: "Junte 300 moedas." },
     { id: "t_facil", name: "Estagiário", desc: "Conclua o nível Fácil." },
     { id: "t_medio", name: "Analista", desc: "Conclua o nível Médio." },
@@ -152,7 +155,11 @@
   document.addEventListener("visibilitychange", () => { if (document.hidden) flushSave(); });
 
   // Estado da fase atual (não salvo)
-  const run = { cwd: "", wrong: 0, levelId: "", histIndex: state.history.length, acItems: [], acActive: 0, lastInput: "cmd" };
+  const run = {
+    cwd: "", localCwd: "", wrong: 0, levelId: "", histIndex: state.history.length, acItems: [], acActive: 0, lastInput: "cmd",
+    session: null, // sessão ssh: { host, user }
+    pending: null // aguardando senha do ssh: { host, user, tries }
+  };
 
   const $ = (id) => document.getElementById(id);
   const getLevel = () => LEVELS[state.tier][state.currentByTier[state.tier] - 1];
@@ -165,13 +172,19 @@
     if (run.levelId !== lvl.id) {
       run.levelId = lvl.id;
       run.cwd = "";
+      run.localCwd = "";
       run.wrong = 0;
+      run.session = null;
+      run.pending = null;
+      setPasswordMode(false);
     }
   }
 
-  // ===================== Sistema de arquivos da fase =====================
+  // ===================== Sistema de arquivos (local ou da sessão ssh) =====================
   const entryContent = (v) => (typeof v === "object" ? v.content : v);
-  const fileKeys = (lvl) => Object.keys(lvl.files);
+  const curFiles = (lvl) => (run.session ? run.session.host.ssh.files : lvl.files);
+  const curEnv = (lvl) => (run.session ? run.session.host.ssh.env : lvl.envVars);
+  const fileKeys = (lvl) => Object.keys(curFiles(lvl));
 
   function resolvePath(rel) {
     const p = String(rel || "").replace(/\\/g, "/").replace(/^[a-z]:/i, "");
@@ -217,13 +230,19 @@
 
   function readFile(lvl, rel) {
     const k = findFile(lvl, rel);
-    return k ? entryContent(lvl.files[k]) : null;
+    return k ? entryContent(curFiles(lvl)[k]) : null;
   }
 
-  // Texto direto ou conteúdo de arquivo. Remove rótulos como "Cifrado: " de arquivos de uma linha.
+  // Entrada de um pipe (cmd1 | cmd2): o texto que o comando anterior produziu
+  let io = null; // { stdin, capture, buf, failed }
+
+  // Texto direto, conteúdo de arquivo, ou o que veio pelo pipe.
+  // Remove rótulos como "Cifrado: " de arquivos de uma linha.
   function textOrFile(lvl, txt) {
-    const c = readFile(lvl, txt.trim());
-    if (c === null) return txt;
+    const t = String(txt || "").trim();
+    if (!t && io && io.stdin !== null) return io.stdin;
+    const c = readFile(lvl, t);
+    if (c === null) return t;
     const m = c.match(/^[^:\n]{1,30}:\s*([^\n]+)$/);
     return m ? m[1] : c;
   }
@@ -254,8 +273,12 @@
   }
 
   function getPromptLabel() {
-    const n = String(getLevel().index).padStart(2, "0");
     const cwd = run.cwd;
+    if (run.session) {
+      const h = run.session.host.names[0].split(".")[0];
+      return `${run.session.user}@${h}:~${cwd ? "/" + cwd : ""}$`;
+    }
+    const n = String(getLevel().index).padStart(2, "0");
     switch (state.osMode) {
       case "win": return `C:\\${state.tier.toUpperCase()}\\N${n}${cwd ? "\\" + cwd.replace(/\//g, "\\") : ""}>`;
       case "linux": return `op@linux:~/n${n}${cwd ? "/" + cwd : ""}$`;
@@ -265,13 +288,16 @@
     }
   }
 
+  const NET_CMDS = ["ping", "nslookup", "host", "dig", "arp", "nmap", "nc", "telnet", "curl", "wget", "ssh", "exit", "logout", "hostname"];
+
   function getAllowedCommands() {
-    const base = ["help", "clear", "cls", "cd", "rot13", "rev", "caesar", "base64", "b64", "unhex", "morse", "xor", "calc", "pkg", "apt", "brew", "winget", "install", "os", "fullscreen"];
-    const win = ["dir", "type", "set", "findstr", "find"];
-    const unix = ["ls", "cat", "env", "grep", "pwd"];
+    const base = ["help", "clear", "cls", "cd", "rot13", "rev", "caesar", "base64", "b64", "unhex", "morse", "xor", "calc", "sort", "head", "tail", "wc", "uniq", "cut", "pkg", "apt", "brew", "winget", "install", "os", "fullscreen", "imersivo", ...NET_CMDS];
+    const win = ["dir", "type", "set", "findstr", "find", "ipconfig"];
+    const unix = ["ls", "cat", "env", "grep", "pwd", "ifconfig", "ip"];
     const extra = { all: ["open", "uname", "id", "whoami"], win: ["whoami"], linux: ["whoami"], mac: ["open", "whoami"], other: ["uname", "id", "whoami"] };
     let list = [...base];
-    if (state.osMode === "all") list.push(...win, ...unix);
+    // Dentro de uma sessão ssh o servidor é Linux: comandos Unix sempre valem
+    if (state.osMode === "all" || run.session) list.push(...win, ...unix);
     else if (state.osMode === "win") list.push(...win);
     else list.push(...unix);
     list.push(...extra[state.osMode], ...state.installedPkgs);
@@ -340,7 +366,7 @@
   }
 
   function cmdNames() {
-    return isWinStyle()
+    return isWinStyle() && !run.session
       ? { ls: "dir", la: "dir /a", env: "set", read: "type", clear: "cls" }
       : { ls: "ls", la: "ls -a", env: "env", read: "cat", clear: "clear" };
   }
@@ -352,7 +378,8 @@
     const dirChips = visibleEntries(lvl, run.cwd, false).filter((e) => e.dir).map((e) => `cd ${e.name}`);
     if (run.cwd) dirChips.unshift("cd ..");
     const pkgChips = state.installedPkgs.includes("tree") ? ["tree"] : [];
-    const chips = [c.ls, c.la, c.env, ...dirChips, ...fileChips, ...pkgChips, "help", c.clear];
+    const netChips = run.session ? ["exit"] : [];
+    const chips = [c.ls, c.la, c.env, ...dirChips, ...fileChips, ...pkgChips, ...netChips, "help", c.clear];
     const pulse = tutorialActive() ? TUTORIAL[state.tutorialStep || 0].chip() : "";
     const sig = chips.join("|") + "#" + pulse;
     if (sig === chipsSig) return;
@@ -460,12 +487,29 @@
     return String(a || "").replace(/^["']|["']$/g, "").replace(/^\.[\\/](?=.)/, "");
   }
 
-  function fileNotFound(lvl, name) {
-    const names = visibleEntries(lvl, run.cwd, false).map((e) => e.name + (e.dir ? "/" : ""));
-    appendLine(`'${name}' não encontrado aqui. Visíveis: ${names.join(", ") || "(nenhum)"}. Tem ocultos? Tente ${isWinStyle() ? "dir /a" : "ls -a"}.`, "line-err");
+  // Saída de um comando: vai para a tela, ou para o próximo comando do pipe.
+  function out(text, cls) {
+    const c = cls || "line-out";
+    if (io && io.capture) {
+      if (c === "line-out" || c === "line-ok") io.buf.push(String(text));
+      else if (c === "line-err" || c === "line-warn") {
+        appendLine(text, c);
+        if (c === "line-err") io.failed = true;
+      } // linhas informativas (line-dim) não entram no pipe
+      return;
+    }
+    appendLine(text, c);
   }
 
-  const CMD_EQUIV = { ls: "dir", cat: "type", env: "set", grep: "findstr", pwd: "cd", dir: "ls", type: "cat", set: "env", findstr: "grep", find: "grep -c" };
+  function fileNotFound(lvl, name) {
+    const names = visibleEntries(lvl, run.cwd, false).map((e) => e.name + (e.dir ? "/" : ""));
+    out(`'${name}' não encontrado aqui. Visíveis: ${names.join(", ") || "(nenhum)"}. Tem ocultos? Tente ${isWinStyle() ? "dir /a" : "ls -a"}.`, "line-err");
+  }
+
+  const CMD_EQUIV = {
+    ls: "dir", cat: "type", env: "set", grep: "findstr", pwd: "cd", ifconfig: "ipconfig", ip: "ipconfig",
+    dir: "ls", type: "cat", set: "env", findstr: "grep", find: "grep -c", ipconfig: "ifconfig"
+  };
 
   function safeCalc(expr) {
     const e = String(expr || "").replace(/[x×]/g, (m, o, s) => (/0$/.test(s.slice(0, o)) ? m : "*")).replace(/,/g, ".").trim();
@@ -479,37 +523,40 @@
   }
 
   function getHelpText() {
-    const w = isWinStyle();
-    const both = state.osMode === "all";
+    const w = isWinStyle() && !run.session;
+    const both = state.osMode === "all" || !!run.session;
     const pick = (win, unix) => (both ? `${win} / ${unix}` : w ? win : unix);
     return [
-      "Comandos disponíveis:",
+      "ARQUIVOS",
       `  ${pick("dir", "ls")}              lista arquivos e pastas`,
-      `  ${pick("dir /a", "ls -a")}        inclui arquivos OCULTOS (começam com ponto)`,
+      `  ${pick("dir /a", "ls -a")}        inclui OCULTOS (começam com ponto)`,
       `  ${pick("dir /q", "ls -l")}        mostra permissões`,
       `  ${pick("type", "cat")} <arquivo>  mostra o conteúdo`,
       `  ${pick("set", "env")}             variáveis de ambiente`,
-      `  ${pick("findstr", "grep")} <termo> <arquivo>   busca linhas`,
+      `  cd <pasta> | cd ..${w ? "" : " | pwd"}`,
+      "TEXTO E LOGS",
+      `  ${pick("findstr", "grep")} <termo> [arquivo]   busca linhas${w ? " (/v inverte, /n numera)" : " (-v inverte, -n numera, -c conta)"}`,
       w || both ? "  find /c <termo> <arquivo>   conta linhas" : "",
-      !w ? "  grep -c <termo> <arquivo>   conta linhas" : "",
-      `  cd <pasta> | cd .. ${w ? "" : "| pwd"}   navega entre pastas`,
-      "  rot13 <texto>         decodifica ROT13",
-      "  rev <texto>           inverte o texto",
-      "  caesar <N> <texto>    desloca letras (use -N para desfazer)",
-      "  base64 -d <texto>     decodifica Base64",
-      "  unhex <bytes>         converte '41 42' em texto",
-      "  morse <código>        traduz Morse",
-      "  xor <chave> <números> desfaz XOR",
-      "  calc <conta>          calcula (aceita 0b101 e 0x1F)",
-      "  (as ferramentas acima aceitam um arquivo no lugar do texto)",
-      "  pkg install <pac>     instala tree, xxd, nano, vim",
-      "  os <all|win|linux|mac|other>   troca o SO",
-      `  fullscreen | ${w ? "cls" : "clear"}`,
+      "  head|tail -n N, wc -l, sort [-n -r], uniq -c, cut -d' ' -f N",
+      "  PIPE: cmd1 | cmd2   ex: grep FALHA auth.log | wc -l",
+      "DECODIFICAR",
+      "  rot13, rev, caesar <N>, base64 -d, unhex, morse, xor <chave>",
+      "  calc <conta>   (aceita 0b101 e 0x1F)",
+      "  (aceitam texto, arquivo ou pipe)",
+      "REDE (simulada, offline)",
+      `  ${pick("ipconfig", "ifconfig")}   seu endereço | arp -a   máquinas na rede`,
+      "  ping <host>   está ligado? | nslookup <nome>   DNS",
+      "  nmap <host>   portas abertas | nc <host> <porta>   conecta numa porta",
+      "  curl http://<host>/<caminho>   baixa página",
+      "  ssh usuario@host   acesso remoto (exit volta)",
+      "OUTROS",
+      "  pkg install <tree|xxd|nano|vim> | os <all|win|linux|mac|other>",
+      `  fullscreen | imersivo | ${w ? "cls" : "clear"}`,
       "\nRolar o terminal: roda do mouse, arrastar o dedo, PageUp/PageDown ou Shift+setas."
     ].filter(Boolean).join("\n");
   }
 
-  function listCommand(lvl, cmd, flags, plain) {
+  function listCommand(lvl, flags, plain) {
     const showAll = flags.some((f) => f === "/a" || f.startsWith("/a:") || (f.startsWith("-") && f.includes("a")));
     const long = flags.some((f) => f === "/q" || (f.startsWith("-") && !f.startsWith("--") && f.includes("l")));
     let dir = run.cwd;
@@ -517,7 +564,7 @@
       const target = cleanArg(plain[0]);
       const fk = findFile(lvl, target);
       if (fk) {
-        appendLine(fk.split("/").pop(), "line-out");
+        out(fk.split("/").pop());
         return;
       }
       dir = findDir(lvl, target);
@@ -528,19 +575,19 @@
     }
     const items = visibleEntries(lvl, dir, showAll);
     if (!items.length) {
-      appendLine("(vazio)", "line-dim");
+      out("(vazio)", "line-dim");
       return;
     }
     if (long) {
-      appendLine(items.map((e) => {
-        const v = e.dir ? null : lvl.files[e.key];
+      out(items.map((e) => {
+        const v = e.dir ? null : curFiles(lvl)[e.key];
         const mode = e.dir ? "drwxr-xr-x" : (typeof v === "object" && v.mode) || "-rw-r--r--";
         const size = e.dir ? 0 : entryContent(v).length;
         return `${mode}  ${String(size).padStart(4)}  ${e.name}${e.dir ? "/" : ""}`;
-      }).join("\n"), "line-out");
+      }).join("\n"));
       return;
     }
-    appendLine(items.map((e) => e.name + (e.dir ? "/" : "")).join("   "), "line-out");
+    out(items.map((e) => e.name + (e.dir ? "/" : "")).join(io && io.capture ? "\n" : "   "));
   }
 
   function treeText(lvl) {
@@ -557,7 +604,214 @@
     return lines.join("\n");
   }
 
+  // ---------- Rede simulada ----------
+  const netHosts = (lvl) => (lvl.net && lvl.net.hosts) || [];
+  const originIp = () => (run.session ? run.session.host.ip : "local");
+  const localIp = () => `10.${TIERS.indexOf(state.tier)}.0.${10 + getLevel().index}`;
+
+  function resolveHost(lvl, name) {
+    const n = String(name || "").toLowerCase().replace(/^[a-z]+:\/\//, "").replace(/[/:].*$/, "").replace(/^.*@/, "");
+    if (!n) return null;
+    return netHosts(lvl).find((h) => h.ip === n || h.names.some((x) => x.toLowerCase() === n) || (h.cname && h.cname.toLowerCase() === n)) || null;
+  }
+  const isReachable = (h) => (run.session && run.session.host === h) || (h.from || "local") === originIp();
+  const isUp = (h) => h.up !== false && isReachable(h);
+  const hostLabel = (h) => h.names[0];
+
+  function cmdPing(lvl, target, flags, plain) {
+    if (!target) { out("Uso: ping <host>", "line-err"); return; }
+    const h = resolveHost(lvl, target);
+    const n = Math.min(10, Math.max(1, parseInt(plain[1] || (flags.find((f) => /^-[cn]\d*$/.test(f)) || "").replace(/\D/g, ""), 10) || 4));
+    if (!h) { out(`ping: ${target}: Nome ou serviço desconhecido`, "line-err"); return; }
+    const win = isWinStyle() && !run.session;
+    const lines = [win ? `Disparando ${hostLabel(h)} [${h.ip}] com 32 bytes de dados:` : `PING ${hostLabel(h)} (${h.ip}) 56(84) bytes of data.`];
+    if (!isUp(h)) {
+      for (let k = 0; k < n; k++) lines.push(win ? "Esgotado o tempo limite do pedido." : `Request timeout for icmp_seq ${k + 1}`);
+      lines.push(win ? `Pacotes: Enviados = ${n}, Recebidos = 0, Perdidos = ${n} (100% de perda)` : `--- ${hostLabel(h)} ping statistics ---\n${n} packets transmitted, 0 received, 100% packet loss`);
+      out(lines.join("\n"), "line-warn");
+      return;
+    }
+    const ttl = h.ttl || 64;
+    for (let k = 0; k < n; k++) {
+      const ms = (8 + ((h.ip.length * 7 + k * 3) % 30) + k * 0.4).toFixed(1);
+      lines.push(win ? `Resposta de ${h.ip}: bytes=32 tempo=${Math.round(ms)}ms TTL=${ttl}` : `64 bytes from ${hostLabel(h)} (${h.ip}): icmp_seq=${k + 1} ttl=${ttl} time=${ms} ms`);
+    }
+    lines.push(win ? `Pacotes: Enviados = ${n}, Recebidos = ${n}, Perdidos = 0 (0% de perda)` : `--- ${hostLabel(h)} ping statistics ---\n${n} packets transmitted, ${n} received, 0% packet loss`);
+    out(lines.join("\n"));
+  }
+
+  function cmdLookup(lvl, target) {
+    if (!target) { out("Uso: nslookup <nome>", "line-err"); return; }
+    const h = resolveHost(lvl, target);
+    const lines = ["Servidor:  dns.cmdzero.local", "Address:   10.0.0.53", ""];
+    if (!h) {
+      lines.push(`** dns.cmdzero.local não encontrou ${target}: NXDOMAIN`);
+      out(lines.join("\n"), "line-warn");
+      return;
+    }
+    if (h.cname && h.cname.toLowerCase() === target.toLowerCase()) lines.push(`${h.cname}\tnome canônico = ${h.names[0]}.`);
+    lines.push(`Nome:      ${h.names[0]}`, `Endereço:  ${h.ip}`);
+    out(lines.join("\n"));
+  }
+
+  function cmdNmap(lvl, target) {
+    if (!target) { out("Uso: nmap <host>", "line-err"); return; }
+    const h = resolveHost(lvl, target);
+    if (!h) { out(`Falha ao resolver "${target}".`, "line-err"); return; }
+    const head = `Nmap scan report for ${hostLabel(h)} (${h.ip})`;
+    if (!isUp(h)) { out(`${head}\nNote: Host parece estar desligado ou inacessível desta rede.`, "line-warn"); return; }
+    const ports = Object.keys(h.ports || {}).map(Number).sort((a, b) => a - b);
+    if (!ports.length) { out(`${head}\nTodas as 1000 portas verificadas estão fechadas.`); return; }
+    out([head, "PORTA       ESTADO  SERVIÇO", ...ports.map((p) => `${(p + "/tcp").padEnd(11)} open    ${h.ports[p].svc}`)].join("\n"));
+  }
+
+  function cmdConnect(lvl, target, port) {
+    if (!target || !port) { out("Uso: nc <host> <porta>   (ou telnet <host> <porta>)", "line-err"); return; }
+    const h = resolveHost(lvl, target);
+    if (!h) { out(`nc: ${target}: nome desconhecido`, "line-err"); return; }
+    if (!isUp(h)) { out(`nc: conexão com ${target} porta ${port}: tempo esgotado (inacessível desta rede)`, "line-err"); return; }
+    const p = h.ports && h.ports[port];
+    if (!p) { out(`nc: conexão com ${target} porta ${port}: Conexão recusada`, "line-err"); return; }
+    out(`Conectado a ${hostLabel(h)} (${h.ip}) porta ${port}.\n${p.banner || ""}\nConexão encerrada pelo servidor.`);
+  }
+
+  function cmdCurl(lvl, url, isWget) {
+    if (!url) { out(`Uso: ${isWget ? "wget" : "curl"} http://<host>/<caminho>`, "line-err"); return; }
+    const m = String(url).match(/^(?:https?:\/\/)?([^/:]+)(?::(\d+))?(\/.*)?$/i);
+    if (!m) { out(`curl: (3) URL inválida: ${url}`, "line-err"); return; }
+    const h = resolveHost(lvl, m[1]);
+    const port = Number(m[2] || 80);
+    const path = (m[3] || "/").replace(/\/+$/, "") || "/";
+    if (!h) { out(`curl: (6) Não foi possível resolver o host: ${m[1]}`, "line-err"); return; }
+    if (!isUp(h) || !h.ports || !h.ports[port]) { out(`curl: (7) Falha ao conectar em ${m[1]} porta ${port}: ${isUp(h) ? "Conexão recusada" : "host inacessível desta rede"}`, "line-err"); return; }
+    const pages = h.http || {};
+    const key = Object.keys(pages).find((k) => k.toLowerCase() === path.toLowerCase());
+    const body = key ? pages[key] : "<html><h1>404 Not Found</h1></html>";
+    if (isWget) out(`--> GET ${path} ... ${key ? "200 OK" : "404 Not Found"}`, "line-dim");
+    out(body, key ? "line-out" : "line-warn");
+  }
+
+  function cmdSsh(lvl, args) {
+    const target = args.find((a) => !a.startsWith("-") && !/^\d+$/.test(a));
+    if (!target || !target.includes("@")) { out("Uso: ssh usuario@host", "line-err"); return; }
+    const [user, hostName] = target.split("@");
+    const h = resolveHost(lvl, hostName);
+    if (!h) { out(`ssh: Não foi possível resolver o host ${hostName}`, "line-err"); return; }
+    if (!isUp(h) || !h.ports || !h.ports[22] || !h.ssh) { out(`ssh: conectar ao host ${hostName} porta 22: ${isUp(h) ? "Conexão recusada" : "host inacessível desta rede"}`, "line-err"); return; }
+    if (run.session && run.session.host === h) { out(`Você já está em ${hostLabel(h)}.`, "line-warn"); return; }
+    run.pending = { host: h, user, tries: 0 };
+    out(`${user}@${hostLabel(h)}'s password: (digite a senha e aperte Enter; Esc cancela)`, "line-warn");
+    setPasswordMode(true);
+  }
+
+  function handlePassword(raw) {
+    const p = run.pending;
+    appendLine("*".repeat(Math.max(4, String(raw).length)), "line-dim");
+    const ok = p.host.ssh.users && Object.prototype.hasOwnProperty.call(p.host.ssh.users, p.user) && p.host.ssh.users[p.user] === String(raw);
+    if (ok) {
+      run.pending = null;
+      setPasswordMode(false);
+      run.localCwd = run.cwd;
+      run.cwd = "";
+      run.session = { host: p.host, user: p.user };
+      appendLine(`Bem-vindo a ${hostLabel(p.host)} (${p.host.ip}). Você está num servidor remoto; 'exit' volta para sua máquina.`, "line-ok");
+      SFX.coin();
+      refreshPromptAndChips();
+      return;
+    }
+    p.tries++;
+    SFX.err();
+    if (p.tries >= 3) {
+      run.pending = null;
+      setPasswordMode(false);
+      appendLine(`${p.user}@${hostLabel(p.host)}: Permission denied (publickey,password).`, "line-err");
+    } else {
+      appendLine("Permission denied, please try again.", "line-err");
+      appendLine(`${p.user}@${hostLabel(p.host)}'s password:`, "line-warn");
+    }
+  }
+
+  function setPasswordMode(on) {
+    const inp = document.getElementById("cmdInput");
+    if (!inp) return;
+    inp.type = on ? "password" : "text";
+    inp.placeholder = on ? "Senha do ssh (Enter envia, Esc cancela)" : "Digite um comando (ex: help)";
+  }
+
+  function cancelPassword() {
+    if (!run.pending) return false;
+    run.pending = null;
+    setPasswordMode(false);
+    appendLine("^C (conexão cancelada)", "line-dim");
+    return true;
+  }
+
+  function refreshPromptAndChips() {
+    $("promptPrefix").textContent = getPromptLabel();
+    renderQuickChips();
+  }
+
+  // ---------- Ferramentas de texto ----------
+  // Fonte do texto: arquivo indicado, ou o que veio pelo pipe.
+  function sourceText(lvl, cmd, fileArg) {
+    if (fileArg) {
+      const c = readFile(lvl, cleanArg(fileArg));
+      if (c === null) {
+        fileNotFound(lvl, cleanArg(fileArg));
+        return null;
+      }
+      return c;
+    }
+    if (io && io.stdin !== null) return io.stdin;
+    out(`Uso: ${cmd} [opções] <arquivo>   (ou use depois de um |)`, "line-err");
+    return null;
+  }
+
+  function numOpt(args, name, def) {
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k];
+      if (a === name && args[k + 1] !== undefined) return parseInt(args[k + 1], 10);
+      if (a.startsWith(name) && a.length > name.length) return parseInt(a.slice(name.length), 10);
+      if (/^-\d+$/.test(a) && name === "-n") return parseInt(a.slice(1), 10);
+    }
+    return def;
+  }
+
+  // Divide a linha em comandos (|) e argumentos, respeitando aspas.
+  function tokenize(line) {
+    const stages = [[]];
+    let cur = null;
+    let q = null;
+    for (const c of line) {
+      if (q) {
+        if (c === q) q = null;
+        else cur += c;
+        continue;
+      }
+      if (c === '"' || c === "'") { q = c; if (cur === null) cur = ""; continue; }
+      if (c === "|") {
+        if (cur !== null) stages[stages.length - 1].push(cur);
+        cur = null;
+        stages.push([]);
+        continue;
+      }
+      if (/\s/.test(c)) {
+        if (cur !== null) stages[stages.length - 1].push(cur);
+        cur = null;
+        continue;
+      }
+      if (cur === null) cur = "";
+      cur += c;
+    }
+    if (cur !== null) stages[stages.length - 1].push(cur);
+    return { stages, unclosed: !!q };
+  }
+
   function runCommand(raw) {
+    if (run.pending) {
+      handlePassword(raw);
+      return;
+    }
     const trimmed = String(raw || "").trim();
     if (!trimmed) return;
 
@@ -567,272 +821,457 @@
     saveState();
     SFX.run();
 
-    const lvl = getLevel();
     appendLine(`${getPromptLabel()} ${trimmed}`, "line-cmd");
 
-    const parts = trimmed.split(/\s+/);
-    const cmd = parts[0].toLowerCase();
-    const args = parts.slice(1);
+    const { stages, unclosed } = tokenize(trimmed);
+    if (unclosed) {
+      appendLine("Aspas não fechadas.", "line-err");
+      return;
+    }
+    if (stages.some((s) => !s.length)) {
+      appendLine("Pipe incompleto: use cmd1 | cmd2", "line-err");
+      return;
+    }
+    if (stages.some((s) => s.some((tk) => /^>>?$/.test(tk) || /^\d?>/.test(tk)))) {
+      appendLine("Redirecionamento (>) não é suportado aqui. Use | para passar a saída para outro comando.", "line-err");
+      return;
+    }
+
+    let stdin = null;
+    for (let k = 0; k < stages.length; k++) {
+      const last = k === stages.length - 1;
+      io = { stdin, capture: !last, buf: [], failed: false };
+      try {
+        execOne(stages[k]);
+      } catch (err) {
+        appendLine(`Erro interno: ${err.message}`, "line-err");
+        io.failed = true;
+      }
+      const failed = io.failed;
+      stdin = io.buf.join("\n");
+      io = null;
+      if (failed) break;
+    }
+    tutorialOnCommand(trimmed);
+  }
+
+  function execOne(tokens) {
+    const lvl = getLevel();
+    const cmd = tokens[0].toLowerCase();
+    const args = tokens.slice(1);
     // Flags: -a, -la, --count (Unix) e /a, /c, /a:h (Windows). "-3" (caesar) e ".-" (Morse) não são flags.
     const isFlag = (a) => /^-{1,2}[a-z]/i.test(a) || /^\/[a-z](:\w+)?$/i.test(a);
     const flags = args.filter(isFlag).map((a) => a.toLowerCase());
     const plain = args.filter((a) => !isFlag(a));
     const arg1 = cleanArg(args[0] || "");
-    const rest = trimmed.slice(parts[0].length).trim();
+    const rest = args.join(" ");
 
-    exec();
-    tutorialOnCommand(trimmed);
+    if (cmd === "clear" || cmd === "cls") {
+      $("consoleScreen").replaceChildren();
+      return;
+    }
+    if (cmd === "help" || cmd === "ajuda" || cmd === "?") {
+      out(getHelpText());
+      return;
+    }
+    if (cmd === "fullscreen" || cmd === "fs") {
+      toggleFullscreen(false);
+      out("Alternando tela cheia.", "line-ok");
+      return;
+    }
+    if (cmd === "imersivo" || cmd === "immersive" || cmd === "zen") {
+      toggleFullscreen(true);
+      out("Alternando modo imersivo.", "line-ok");
+      return;
+    }
+    if (cmd === "os") {
+      const mode = arg1.toLowerCase();
+      if (["all", "win", "linux", "mac", "other"].includes(mode)) {
+        state.osMode = mode;
+        saveState();
+        renderUI();
+        out(`SO alterado para: ${mode.toUpperCase()}`, "line-ok");
+      } else {
+        out("Uso: os <all|win|linux|mac|other>", "line-warn");
+      }
+      return;
+    }
 
-    function exec() {
-      if (cmd === "clear" || cmd === "cls") {
-        $("consoleScreen").replaceChildren();
+    if (["pkg", "apt", "apt-get", "brew", "winget", "install"].includes(cmd)) {
+      const direct = cmd === "install";
+      const sub = direct ? "install" : (args[0] || "").toLowerCase();
+      const name = (direct ? args[0] || "" : args[1] || "").toLowerCase();
+      const avail = Object.keys(INSTALLABLE_PKGS).join(", ");
+      if (sub === "list" || sub === "installed") {
+        out(state.installedPkgs.length ? `Instalados: ${state.installedPkgs.join(", ")}` : `Nenhum pacote instalado. Disponíveis: ${avail}`);
         return;
       }
-      if (cmd === "help" || cmd === "ajuda" || cmd === "?") {
-        appendLine(getHelpText(), "line-out");
-        return;
-      }
-      if (cmd === "fullscreen" || cmd === "fs") {
-        toggleFullscreen();
-        appendLine("Alternando tela cheia.", "line-ok");
-        return;
-      }
-      if (cmd === "os") {
-        const mode = arg1.toLowerCase();
-        if (["all", "win", "linux", "mac", "other"].includes(mode)) {
-          state.osMode = mode;
+      if (sub === "install") {
+        if (!name) { out(`Pacotes disponíveis: ${avail}`, "line-warn"); return; }
+        if (!INSTALLABLE_PKGS[name]) { out(`Pacote '${name}' não existe. Disponíveis: ${avail}`, "line-err"); return; }
+        const had = state.installedPkgs.includes(name);
+        if (!had) {
+          state.installedPkgs.push(name);
           saveState();
           renderUI();
-          appendLine(`SO alterado para: ${mode.toUpperCase()}`, "line-ok");
-        } else {
-          appendLine("Uso: os <all|win|linux|mac|other>", "line-warn");
         }
+        out(had ? `'${name}' já está instalado.` : `[OK] '${name}' instalado e salvo. ${INSTALLABLE_PKGS[name]}`, "line-ok");
         return;
       }
+      out(`Uso: ${cmd} install <${Object.keys(INSTALLABLE_PKGS).join("|")}> ou ${cmd} list`, "line-warn");
+      return;
+    }
 
-      if (["pkg", "apt", "apt-get", "brew", "winget", "install"].includes(cmd)) {
-        const direct = cmd === "install";
-        const sub = direct ? "install" : (args[0] || "").toLowerCase();
-        const name = (direct ? args[0] || "" : args[1] || "").toLowerCase();
-        const avail = Object.keys(INSTALLABLE_PKGS).join(", ");
-        if (sub === "list" || sub === "installed") {
-          appendLine(state.installedPkgs.length ? `Instalados: ${state.installedPkgs.join(", ")}` : `Nenhum pacote instalado. Disponíveis: ${avail}`, "line-out");
-          return;
-        }
-        if (sub === "install") {
-          if (!name) { appendLine(`Pacotes disponíveis: ${avail}`, "line-warn"); return; }
-          if (!INSTALLABLE_PKGS[name]) { appendLine(`Pacote '${name}' não existe. Disponíveis: ${avail}`, "line-err"); return; }
-          const had = state.installedPkgs.includes(name);
-          if (!had) {
-            state.installedPkgs.push(name);
-            saveState();
-            renderUI();
-          }
-          appendLine(had ? `'${name}' já está instalado.` : `[OK] '${name}' instalado e salvo. ${INSTALLABLE_PKGS[name]}`, "line-ok");
-          return;
-        }
-        appendLine(`Uso: ${cmd} install <${Object.keys(INSTALLABLE_PKGS).join("|")}> ou ${cmd} list`, "line-warn");
+    if (INSTALLABLE_PKGS[cmd] && !state.installedPkgs.includes(cmd)) {
+      out(`'${cmd}' não está instalado. Use: pkg install ${cmd}`, "line-warn");
+      return;
+    }
+    if (state.installedPkgs.includes(cmd)) {
+      if (cmd === "tree") {
+        out(treeText(lvl));
         return;
       }
-
-      if (INSTALLABLE_PKGS[cmd] && !state.installedPkgs.includes(cmd)) {
-        appendLine(`'${cmd}' não está instalado. Use: pkg install ${cmd}`, "line-warn");
+      const target = cleanArg(plain[0] || "");
+      const content = readFile(lvl, target);
+      if (content === null) {
+        if (!target) out(`Uso: ${cmd} <arquivo>`, "line-err");
+        else fileNotFound(lvl, target);
         return;
       }
-      if (state.installedPkgs.includes(cmd)) {
-        if (cmd === "tree") {
-          appendLine(treeText(lvl), "line-out");
-          return;
-        }
-        const target = cleanArg(plain[0] || "");
-        const content = readFile(lvl, target);
-        if (content === null) {
-          if (!target) appendLine(`Uso: ${cmd} <arquivo>`, "line-err");
-          else fileNotFound(lvl, target);
-          return;
-        }
-        if (cmd === "xxd") {
-          appendLine(Array.from(content).map((ch) => ch.charCodeAt(0).toString(16).padStart(2, "0")).join(" "), "line-out");
-          return;
-        }
-        appendLine(`--- [${cmd}] ${target} ---\n${content}\n--- fim ---`, "line-out");
+      if (cmd === "xxd") {
+        out(Array.from(content).map((ch) => ch.charCodeAt(0).toString(16).padStart(2, "0")).join(" "));
         return;
       }
+      out(`--- [${cmd}] ${target} ---\n${content}\n--- fim ---`);
+      return;
+    }
 
-      const allowed = getAllowedCommands();
-      if (!allowed.includes(cmd)) {
-        const eq = CMD_EQUIV[cmd];
-        if (eq && allowed.includes(eq.split(" ")[0])) {
-          appendLine(`'${cmd}' não existe no modo ${state.osMode.toUpperCase()}. Aqui use '${eq}'.`, "line-warn");
-        } else {
-          appendLine(`Comando não reconhecido: '${cmd}'. Digite 'help' para ver a lista.`, "line-err");
-        }
-        return;
+    const allowed = getAllowedCommands();
+    if (!allowed.includes(cmd)) {
+      const eq = CMD_EQUIV[cmd];
+      if (eq && allowed.includes(eq.split(" ")[0])) {
+        out(`'${cmd}' não existe no modo ${state.osMode.toUpperCase()}. Aqui use '${eq}' (ou mude o SO no menu ⚙).`, "line-err");
+      } else {
+        out(`Comando não reconhecido: '${cmd}'. Digite 'help' para ver a lista.`, "line-err");
       }
+      return;
+    }
 
-      switch (cmd) {
-        case "dir":
-        case "ls":
-          listCommand(lvl, cmd, flags, plain);
-          return;
+    switch (cmd) {
+      case "dir":
+      case "ls":
+        listCommand(lvl, flags, plain);
+        return;
 
-        case "cd": {
-          if (!arg1) {
-            if (isWinStyle()) appendLine(getPromptLabel().replace(/>$/, ""), "line-out");
-            else run.cwd = "";
-            break;
-          }
-          const d = findDir(lvl, arg1);
-          if (d === null) {
-            if (findFile(lvl, arg1)) appendLine(`'${arg1}' é um arquivo, não uma pasta. Use ${cmdNames().read} para ler.`, "line-err");
-            else appendLine(`Pasta '${arg1}' não encontrada.`, "line-err");
-            return;
-          }
-          run.cwd = d;
+      case "cd": {
+        if (!arg1) {
+          if (isWinStyle() && !run.session) out(getPromptLabel().replace(/>$/, ""));
+          else run.cwd = "";
           break;
         }
-
-        case "pwd":
-          appendLine("/" + run.cwd, "line-out");
-          return;
-
-        case "type":
-        case "cat": {
-          if (!arg1) {
-            appendLine(`Uso: ${cmd} <arquivo>`, "line-err");
-            return;
-          }
-          const content = readFile(lvl, arg1);
-          if (content === null) {
-            if (findDir(lvl, arg1) !== null) appendLine(`'${arg1}' é uma pasta. Use cd ${arg1}.`, "line-err");
-            else fileNotFound(lvl, arg1);
-            return;
-          }
-          appendLine(content, "line-out");
+        const d = findDir(lvl, arg1);
+        if (d === null) {
+          if (findFile(lvl, arg1)) out(`'${arg1}' é um arquivo, não uma pasta. Use ${cmdNames().read} para ler.`, "line-err");
+          else out(`Pasta '${arg1}' não encontrada.`, "line-err");
           return;
         }
-
-        case "set":
-        case "env": {
-          const keys = Object.keys(lvl.envVars);
-          appendLine(keys.length ? keys.map((k) => `${k}=${lvl.envVars[k]}`).join("\n") : "(sem variáveis)", "line-out");
-          return;
-        }
-
-        case "findstr":
-        case "grep":
-        case "find": {
-          if (plain.length < 2) {
-            appendLine(`Uso: ${cmd === "find" ? "find /c" : cmd} <termo> <arquivo>`, "line-err");
-            return;
-          }
-          const term = cleanArg(plain.slice(0, -1).join(" ")).toLowerCase();
-          const fname = cleanArg(plain[plain.length - 1]);
-          const content = readFile(lvl, fname);
-          if (content === null) {
-            fileNotFound(lvl, fname);
-            return;
-          }
-          const hits = content.split("\n").filter((ln) => ln.toLowerCase().includes(term));
-          const count = cmd === "find" ? flags.includes("/c") : flags.some((f) => f === "-c" || f === "--count");
-          if (count) {
-            appendLine(cmd === "find" ? `---------- ${fname.toUpperCase()}: ${hits.length}` : String(hits.length), "line-ok");
-            return;
-          }
-          appendLine(hits.length ? hits.join("\n") : "(nenhuma linha encontrada)", hits.length ? "line-ok" : "line-dim");
-          if (hits.length > 1) appendLine(`(${hits.length} linhas)`, "line-dim");
-          return;
-        }
-
-        case "rot13":
-          if (!rest) { appendLine("Uso: rot13 <texto ou arquivo>", "line-err"); return; }
-          appendLine(`ROT13: ${LV.rot13Str(textOrFile(lvl, cleanArg(rest)))}`, "line-ok");
-          return;
-
-        case "rev":
-          if (!rest) { appendLine("Uso: rev <texto ou arquivo>", "line-err"); return; }
-          appendLine(`Invertido: ${LV.revStr(textOrFile(lvl, cleanArg(rest)))}`, "line-ok");
-          return;
-
-        case "caesar": {
-          const k = parseInt(args[0], 10);
-          const txt = cleanArg(args.slice(1).join(" "));
-          if (isNaN(k) || !txt) {
-            appendLine("Uso: caesar <N> <texto>   (ex: caesar -3 KHOOR desfaz deslocamento 3)", "line-err");
-            return;
-          }
-          appendLine(`César (${k > 0 ? "+" : ""}${k}): ${LV.caesarStr(textOrFile(lvl, txt), k)}`, "line-ok");
-          return;
-        }
-
-        case "base64":
-        case "b64": {
-          const txt = cleanArg(plain.join(" "));
-          if (!txt) { appendLine("Uso: base64 -d <texto ou arquivo>", "line-err"); return; }
-          const decode = cmd === "b64" || flags.some((f) => f === "-d" || f === "--decode");
-          const src = textOrFile(lvl, txt).trim();
-          if (decode) {
-            try {
-              appendLine(`Decodificado: ${atob(src.replace(/\s+/g, ""))}`, "line-ok");
-            } catch (err) {
-              appendLine("Isso não é Base64 válido.", "line-err");
-            }
-          } else {
-            appendLine(`Base64: ${btoa(unescape(encodeURIComponent(src)))}`, "line-ok");
-          }
-          return;
-        }
-
-        case "unhex": {
-          const bytes = textOrFile(lvl, cleanArg(rest)).replace(/0x/gi, "").match(/[0-9a-fA-F]{2}/g);
-          if (!bytes) { appendLine("Uso: unhex <bytes ou arquivo>   (ex: unhex 4F 49)", "line-err"); return; }
-          appendLine(`Texto: ${bytes.map((h) => String.fromCharCode(parseInt(h, 16))).join("")}`, "line-ok");
-          return;
-        }
-
-        case "morse": {
-          const src = textOrFile(lvl, cleanArg(rest)).trim();
-          if (!src) { appendLine("Uso: morse <código ou arquivo>   (ex: morse .- -...)", "line-err"); return; }
-          appendLine(/^[.\-\s/]+$/.test(src) ? `Morse: ${LV.morseDecode(src)}` : `Morse: ${LV.morseEncode(src)}`, "line-ok");
-          return;
-        }
-
-        case "xor": {
-          const k = parseInt(args[0], 10);
-          const src = textOrFile(lvl, cleanArg(args.slice(1).join(" ")));
-          const nums = (src.match(/\d+/g) || []).map(Number);
-          if (isNaN(k) || !nums.length) { appendLine("Uso: xor <chave> <números ou arquivo>   (ex: xor 7 70 66)", "line-err"); return; }
-          appendLine(`XOR ${k}: ${nums.map((n) => String.fromCharCode(n ^ k)).join("")}`, "line-ok");
-          return;
-        }
-
-        case "calc": {
-          const v = safeCalc(rest);
-          appendLine(v === null ? "Uso: calc <conta>   (ex: calc 12+30, calc 0b1010, calc 0x3F)" : `= ${v}`, v === null ? "line-err" : "line-ok");
-          return;
-        }
-
-        case "uname":
-          appendLine("CMD-ZERO-BSD 14.2-RELEASE amd64", "line-out");
-          return;
-
-        case "id":
-        case "whoami":
-          appendLine(cmd === "id" ? `uid=1000(${state.name}) gid=1000(operadores)` : state.name, "line-out");
-          return;
-
-        case "open":
-          appendLine("[open] Nada para abrir aqui. Use cat para ler arquivos.", "line-out");
-          return;
-
-        default:
-          appendLine(`Comando não reconhecido: '${cmd}'. Digite 'help'.`, "line-err");
-          return;
+        run.cwd = d;
+        break;
       }
-      // cd chega aqui: atualiza prompt e atalhos
-      $("promptPrefix").textContent = getPromptLabel();
-      renderQuickChips();
+
+      case "pwd":
+        out((run.session ? `/home/${run.session.user}` : "") + "/" + run.cwd);
+        return;
+
+      case "type":
+      case "cat": {
+        if (!plain.length) {
+          if (io && io.stdin !== null) { out(io.stdin); return; }
+          out(`Uso: ${cmd} <arquivo>`, "line-err");
+          return;
+        }
+        const parts = [];
+        for (const f of plain) {
+          const name = cleanArg(f);
+          const content = readFile(lvl, name);
+          if (content === null) {
+            if (findDir(lvl, name) !== null) out(`'${name}' é uma pasta. Use cd ${name}.`, "line-err");
+            else fileNotFound(lvl, name);
+            return;
+          }
+          parts.push(content);
+        }
+        out(parts.join("\n"));
+        return;
+      }
+
+      case "set":
+      case "env": {
+        const env = curEnv(lvl);
+        const keys = Object.keys(env);
+        out(keys.length ? keys.map((k) => `${k}=${env[k]}`).join("\n") : "(sem variáveis)");
+        return;
+      }
+
+      case "findstr":
+      case "grep":
+      case "find": {
+        if (!plain.length) {
+          out(`Uso: ${cmd === "find" ? "find /c" : cmd} <termo> [arquivo]`, "line-err");
+          return;
+        }
+        const term = cleanArg(plain[0]).toLowerCase();
+        const fname = plain.length > 1 ? plain[plain.length - 1] : "";
+        const content = sourceText(lvl, cmd, fname);
+        if (content === null) return;
+        const invert = flags.includes("-v") || flags.includes("/v");
+        const number = flags.includes("-n") || flags.includes("/n");
+        const all = content.split("\n");
+        const hits = [];
+        all.forEach((ln, k) => { if (ln.toLowerCase().includes(term) !== invert) hits.push(number ? `${k + 1}:${ln}` : ln); });
+        const count = cmd === "find" ? flags.includes("/c") : flags.some((f) => f === "-c" || f === "--count");
+        if (count) {
+          out(cmd === "find" ? `---------- ${(fname || "ENTRADA").toUpperCase()}: ${hits.length}` : String(hits.length), "line-ok");
+          return;
+        }
+        if (!hits.length) {
+          out("(nenhuma linha encontrada)", "line-dim");
+          return;
+        }
+        out(hits.join("\n"), "line-ok");
+        if (hits.length > 1) out(`(${hits.length} linhas)`, "line-dim");
+        return;
+      }
+
+      case "head":
+      case "tail": {
+        const n = numOpt(args, "-n", 10);
+        // o número logo depois de -n não é arquivo
+        const fileArg = args.filter((x, k) => !isFlag(x) && !/^-\d+$/.test(x) && args[k - 1] !== "-n").pop() || "";
+        const content = sourceText(lvl, cmd, fileArg);
+        if (content === null) return;
+        const lines = content.split("\n");
+        out((cmd === "head" ? lines.slice(0, n) : lines.slice(-n)).join("\n"));
+        return;
+      }
+
+      case "wc": {
+        const content = sourceText(lvl, cmd, plain[0] || "");
+        if (content === null) return;
+        const lines = content === "" ? 0 : content.split("\n").length;
+        const words = (content.match(/\S+/g) || []).length;
+        if (flags.includes("-l")) out(String(lines));
+        else if (flags.includes("-w")) out(String(words));
+        else if (flags.includes("-c") || flags.includes("-m")) out(String(content.length));
+        else out(`${lines} ${words} ${content.length}${plain[0] ? " " + plain[0] : ""}`);
+        return;
+      }
+
+      case "sort": {
+        const content = sourceText(lvl, cmd, plain[0] || "");
+        if (content === null) return;
+        let lines = content.split("\n");
+        const numeric = flags.some((f) => f.startsWith("-") && f.includes("n"));
+        const reverse = flags.some((f) => (f.startsWith("-") && f.includes("r")) || f === "/r");
+        lines.sort(numeric ? (a, b) => (parseFloat(a) || 0) - (parseFloat(b) || 0) : (a, b) => a.localeCompare(b));
+        if (reverse) lines.reverse();
+        if (flags.some((f) => f.startsWith("-") && f.includes("u"))) lines = [...new Set(lines)];
+        out(lines.join("\n"));
+        return;
+      }
+
+      case "uniq": {
+        const content = sourceText(lvl, cmd, plain[0] || "");
+        if (content === null) return;
+        const res = [];
+        content.split("\n").forEach((ln) => {
+          const lastRow = res[res.length - 1];
+          if (lastRow && lastRow.line === ln) lastRow.n++;
+          else res.push({ line: ln, n: 1 });
+        });
+        out(flags.includes("-c") ? res.map((r) => `${String(r.n).padStart(7)} ${r.line}`).join("\n") : res.map((r) => r.line).join("\n"));
+        return;
+      }
+
+      case "cut": {
+        let delim = "\t";
+        let fields = "";
+        let file = "";
+        for (let k = 0; k < args.length; k++) {
+          const a = args[k];
+          if (a.startsWith("-d")) delim = a.length > 2 ? a.slice(2) : (args[++k] ?? "\t");
+          else if (a.startsWith("-f")) fields = a.length > 2 ? a.slice(2) : (args[++k] || "");
+          else file = a;
+        }
+        if (!fields) { out("Uso: cut -d' ' -f N [arquivo]   (ex: cut -d' ' -f7 auth.log)", "line-err"); return; }
+        const want = new Set();
+        fields.split(",").forEach((f) => {
+          const [a, b] = f.split("-").map((x) => parseInt(x, 10));
+          if (isNaN(b)) want.add(a);
+          else for (let x = a; x <= b; x++) want.add(x);
+        });
+        const content = sourceText(lvl, cmd, file);
+        if (content === null) return;
+        out(content.split("\n").map((ln) => {
+          if (!ln.includes(delim)) return ln;
+          return ln.split(delim).filter((_, k) => want.has(k + 1)).join(delim);
+        }).join("\n"));
+        return;
+      }
+
+      case "rot13": {
+        const src = textOrFile(lvl, rest);
+        if (!src) { out("Uso: rot13 <texto ou arquivo>", "line-err"); return; }
+        out(LV.rot13Str(src), "line-ok");
+        return;
+      }
+
+      case "rev": {
+        const src = textOrFile(lvl, rest);
+        if (!src) { out("Uso: rev <texto ou arquivo>", "line-err"); return; }
+        out(src.split("\n").map(LV.revStr).join("\n"), "line-ok");
+        return;
+      }
+
+      case "caesar": {
+        const k = parseInt(args[0], 10);
+        const src = textOrFile(lvl, args.slice(1).join(" "));
+        if (isNaN(k) || !src) {
+          out("Uso: caesar <N> <texto>   (ex: caesar -3 KHOOR desfaz deslocamento 3)", "line-err");
+          return;
+        }
+        out(LV.caesarStr(src, k), "line-ok");
+        return;
+      }
+
+      case "base64":
+      case "b64": {
+        const decode = cmd === "b64" || flags.some((f) => f === "-d" || f === "--decode");
+        const src = textOrFile(lvl, plain.join(" ")).trim();
+        if (!src) { out("Uso: base64 -d <texto ou arquivo>", "line-err"); return; }
+        if (decode) {
+          try {
+            out(atob(src.replace(/\s+/g, "")), "line-ok");
+          } catch (err) {
+            out("Isso não é Base64 válido.", "line-err");
+          }
+        } else {
+          out(btoa(unescape(encodeURIComponent(src))), "line-ok");
+        }
+        return;
+      }
+
+      case "unhex": {
+        const bytes = textOrFile(lvl, rest).replace(/0x/gi, "").match(/[0-9a-fA-F]{2}/g);
+        if (!bytes) { out("Uso: unhex <bytes ou arquivo>   (ex: unhex 4F 49)", "line-err"); return; }
+        out(bytes.map((h) => String.fromCharCode(parseInt(h, 16))).join(""), "line-ok");
+        return;
+      }
+
+      case "morse": {
+        const src = textOrFile(lvl, rest).trim();
+        if (!src) { out("Uso: morse <código ou arquivo>   (ex: morse .- -...)", "line-err"); return; }
+        out(/^[.\-\s/]+$/.test(src) ? LV.morseDecode(src) : LV.morseEncode(src), "line-ok");
+        return;
+      }
+
+      case "xor": {
+        const k = parseInt(args[0], 10);
+        const src = textOrFile(lvl, args.slice(1).join(" "));
+        const nums = (src.match(/\d+/g) || []).map(Number);
+        if (isNaN(k) || !nums.length) { out("Uso: xor <chave> <números ou arquivo>   (ex: xor 7 70 66)", "line-err"); return; }
+        out(nums.map((n) => String.fromCharCode(n ^ k)).join(""), "line-ok");
+        return;
+      }
+
+      case "calc": {
+        const v = safeCalc(rest || (io && io.stdin) || "");
+        if (v === null) out("Uso: calc <conta>   (ex: calc 12+30, calc 0b1010, calc 0x3F)", "line-err");
+        else out(String(v), "line-ok");
+        return;
+      }
+
+      // ----- Rede -----
+      case "ifconfig":
+      case "ip":
+      case "ipconfig": {
+        const ip = run.session ? run.session.host.ip : localIp();
+        const gw = ip.split(".").slice(0, 3).concat("1").join(".");
+        out(cmd === "ipconfig"
+          ? `Adaptador Ethernet:\n   Endereço IPv4. . . . . . . : ${ip}\n   Máscara de Sub-rede. . . . : 255.0.0.0\n   Gateway Padrão . . . . . . : ${gw}`
+          : `eth0: flags=4163<UP,BROADCAST,RUNNING>  mtu 1500\n        inet ${ip}  netmask 255.0.0.0  gateway ${gw}`);
+        return;
+      }
+
+      case "hostname":
+        out(run.session ? hostLabel(run.session.host) : "estacao-local");
+        return;
+
+      case "arp": {
+        const seen = netHosts(lvl).filter((h) => isReachable(h) && !(run.session && run.session.host === h));
+        out(seen.length ? seen.map((h) => `${hostLabel(h)} (${h.ip}) em eth0`).join("\n") : "(nenhuma máquina encontrada nesta rede)", seen.length ? "line-out" : "line-dim");
+        return;
+      }
+
+      case "ping":
+        cmdPing(lvl, plain[0], flags, plain);
+        return;
+
+      case "nslookup":
+      case "host":
+      case "dig":
+        cmdLookup(lvl, plain[0]);
+        return;
+
+      case "nmap":
+        cmdNmap(lvl, plain[0]);
+        return;
+
+      case "nc":
+      case "telnet":
+        cmdConnect(lvl, plain[0], plain[1]);
+        return;
+
+      case "curl":
+      case "wget":
+        cmdCurl(lvl, plain[0], cmd === "wget");
+        return;
+
+      case "ssh":
+        cmdSsh(lvl, args);
+        return;
+
+      case "exit":
+      case "logout":
+        if (!run.session) {
+          out("Você está na sua máquina; 'exit' só fecha uma conexão ssh.", "line-dim");
+          return;
+        }
+        out(`Conexão com ${hostLabel(run.session.host)} encerrada.`, "line-ok");
+        run.session = null;
+        run.cwd = run.localCwd;
+        break;
+
+      case "uname":
+        out(run.session ? "Linux 6.8.0-cmdzero x86_64" : "CMD-ZERO-BSD 14.2-RELEASE amd64");
+        return;
+
+      case "id":
+      case "whoami":
+        if (run.session) out(cmd === "id" ? `uid=1001(${run.session.user}) gid=1001(${run.session.user})` : run.session.user);
+        else out(cmd === "id" ? `uid=1000(${state.name}) gid=1000(operadores)` : state.name);
+        return;
+
+      case "open":
+        out("[open] Nada para abrir aqui. Use cat para ler arquivos.");
+        return;
+
+      default:
+        out(`Comando não reconhecido: '${cmd}'. Digite 'help'.`, "line-err");
+        return;
     }
+    // cd e exit chegam aqui: atualiza prompt e atalhos
+    refreshPromptAndChips();
   }
 
   // ===================== Resposta, recompensas e conquistas =====================
@@ -1080,7 +1519,7 @@
   function insertToken(tok) {
     const target = run.lastInput === "hash" ? $("hashInput") : $("cmdInput");
     const v = target.value;
-    target.value = v && !/\s$/.test(v) && run.lastInput !== "hash" ? `${v} ${tok}` : v + tok;
+    target.value = v && !/\s$/.test(v) && run.lastInput !== "hash" ? `${v} ${tok}` : (v + tok).toUpperCase();
     if (target === $("cmdInput")) updateAutocomplete();
     if (!COARSE) target.focus();
     showToast(`+ ${tok}`);
@@ -1323,22 +1762,76 @@
     showToast("Progresso reiniciado");
   }
 
-  function toggleFullscreen() {
-    const el = $("appRoot");
-    if (!document.fullscreenElement && el.requestFullscreen) {
-      el.requestFullscreen().catch(() => el.classList.toggle("pseudo-fullscreen"));
-    } else if (document.fullscreenElement && document.exitFullscreen) {
-      document.exitFullscreen().catch(() => {});
-    } else {
-      el.classList.toggle("pseudo-fullscreen");
-    }
+  // ----- Tela cheia e modo imersivo -----
+  // A tela cheia é pedida na página inteira (não só em #appRoot): menus, dicas e avisos ficam
+  // fora de #appRoot e sumiriam, porque só o elemento em tela cheia e seus filhos aparecem.
+  // Modo imersivo = tela cheia + só o terminal (sem topo, status e atalhos).
+  const realFsEl = () => document.fullscreenElement || document.webkitFullscreenElement;
+  const isPseudoFs = () => $("appRoot").classList.contains("pseudo-fullscreen");
+  const isFullscreen = () => !!realFsEl() || isPseudoFs();
+  const isImmersive = () => document.body.classList.contains("immersive");
+
+  function syncViewMode() {
+    const fs = isFullscreen();
+    if (!fs) document.body.classList.remove("immersive");
+    $("appRoot").classList.toggle("fs-full", fs);
+    $("btnFullscreen").textContent = fs && !isImmersive() ? "Sair da tela cheia" : "Tela cheia";
+    $("btnImmersive").textContent = isImmersive() ? "Sair do modo imersivo" : "Modo imersivo";
+    const scr = $("consoleScreen");
+    requestAnimationFrame(() => { scr.scrollTop = scr.scrollHeight; });
   }
+
+  function enterFullscreen(immersive) {
+    document.body.classList.toggle("immersive", !!immersive);
+    const root = document.documentElement;
+    const request = root.requestFullscreen || root.webkitRequestFullscreen;
+    if (immersive) showToast("Modo imersivo: Esc ou ✕ para sair");
+    if (!realFsEl() && !isPseudoFs()) {
+      if (request) {
+        // Assíncrono: só sincroniza depois da resposta, senão o imersivo é desligado antes da tela cheia entrar
+        Promise.resolve(request.call(root))
+          .then(() => { if (!realFsEl()) $("appRoot").classList.add("pseudo-fullscreen"); })
+          .catch(() => $("appRoot").classList.add("pseudo-fullscreen"))
+          .then(syncViewMode);
+        return;
+      }
+      $("appRoot").classList.add("pseudo-fullscreen"); // navegadores sem Fullscreen API (ex: iPhone)
+    }
+    syncViewMode();
+  }
+
+  function exitFullscreen() {
+    document.body.classList.remove("immersive");
+    $("appRoot").classList.remove("pseudo-fullscreen");
+    const exit = document.exitFullscreen || document.webkitExitFullscreen;
+    if (realFsEl() && exit) Promise.resolve(exit.call(document)).catch(() => {});
+    syncViewMode();
+  }
+
+  // Mesmo modo ativo = sai; outro modo = troca para ele
+  function toggleFullscreen(immersive) {
+    if (isFullscreen() && isImmersive() === !!immersive) exitFullscreen();
+    else enterFullscreen(immersive);
+  }
+
+  document.addEventListener("fullscreenchange", () => { if (!realFsEl()) $("appRoot").classList.remove("pseudo-fullscreen"); syncViewMode(); });
+  document.addEventListener("webkitfullscreenchange", syncViewMode);
 
   // ===================== Eventos =====================
   const cmdInp = $("cmdInput");
-  cmdInp.addEventListener("input", updateAutocomplete);
+  cmdInp.addEventListener("input", () => { if (!run.pending) updateAutocomplete(); });
   cmdInp.addEventListener("focus", () => { run.lastInput = "cmd"; });
   $("hashInput").addEventListener("focus", () => { run.lastInput = "hash"; });
+  // Resposta sempre em maiúsculas, mantendo a posição do cursor
+  $("hashInput").addEventListener("input", (e) => {
+    const el = e.target;
+    const up = el.value.toUpperCase();
+    if (up === el.value) return;
+    const a = el.selectionStart;
+    const b = el.selectionEnd;
+    el.value = up;
+    try { el.setSelectionRange(a, b); } catch (err) {}
+  });
   [cmdInp, $("hashInput")].forEach((el) => el.addEventListener("keydown", (e) => { if (e.key.length === 1) SFX.key(); }));
 
   // Rolagem do terminal pelo teclado, como num terminal real
@@ -1362,6 +1855,14 @@
 
   cmdInp.addEventListener("keydown", (e) => {
     if (scrollConsole(e)) return;
+    // Digitando a senha do ssh: sem histórico nem autocompletar; Esc cancela
+    if (run.pending) {
+      if (e.key === "Escape" || (e.ctrlKey && e.key.toLowerCase() === "c")) {
+        e.preventDefault();
+        cancelPassword();
+      } else if (e.key === "Tab" || e.key === "ArrowUp" || e.key === "ArrowDown") e.preventDefault();
+      return;
+    }
     if (e.key === "Tab") {
       e.preventDefault();
       tabComplete();
@@ -1399,7 +1900,7 @@
   $("btnPaste").addEventListener("click", async () => {
     try {
       const t = await navigator.clipboard.readText();
-      $("hashInput").value = t.trim();
+      $("hashInput").value = t.trim().toUpperCase();
       run.lastInput = "hash";
     } catch (e) {
       showToast("Sem permissão: segure no campo e escolha Colar");
@@ -1463,7 +1964,11 @@
     renderQuickChips();
     renderBoot();
   });
-  $("btnFullscreen").addEventListener("click", () => { closeModal("menuModal"); toggleFullscreen(); });
+  $("btnFullscreen").addEventListener("click", () => { closeModal("menuModal"); toggleFullscreen(false); });
+  $("btnImmersive").addEventListener("click", () => { closeModal("menuModal"); toggleFullscreen(true); });
+  $("btnImmHints").addEventListener("click", openHints);
+  $("btnImmMenu").addEventListener("click", () => { renderMenu(); openModal("menuModal"); });
+  $("btnImmExit").addEventListener("click", exitFullscreen);
   $("osSelect").addEventListener("change", (e) => {
     state.osMode = e.target.value;
     saveState();
@@ -1552,6 +2057,7 @@
     if (e.key !== "Escape") return;
     const open = [...document.querySelectorAll(".modal-backdrop.open")].pop();
     if (open) closeModal(open.id);
+    else if (isPseudoFs()) exitFullscreen(); // tela cheia real: o navegador já sai com Esc
   });
 
   // Modo dev (?dev=1): segurar o logo mostra a resposta da fase
@@ -1595,9 +2101,83 @@
     fit();
   }
 
-  // PWA: funciona offline quando servido por http(s)
+  // ===================== PWA: instalar e funcionar offline =====================
+  let deferredInstall = null;
+  const isStandalone = () => (window.matchMedia && matchMedia("(display-mode: standalone)").matches) || navigator.standalone === true;
+  const isIOS = /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+
+  function showInfo(title, body) {
+    $("helpTitle").textContent = title;
+    $("helpBody").textContent = body;
+    helpStep = HELP_STEPS.length - 1; // o botão vira "Entendi" e fecha
+    $("btnNextHelp").textContent = "Entendi";
+    openModal("helpModal");
+  }
+
+  function renderInstall() {
+    const btn = $("btnInstall");
+    btn.textContent = isStandalone() ? "App instalado ✔" : "Instalar app";
+    btn.classList.toggle("primary", !!deferredInstall && !isStandalone());
+  }
+
+  async function installApp() {
+    if (isStandalone()) {
+      showToast("Você já está usando o app instalado");
+      return;
+    }
+    if (deferredInstall) {
+      deferredInstall.prompt();
+      const choice = await deferredInstall.userChoice.catch(() => null);
+      deferredInstall = null;
+      renderInstall();
+      if (choice && choice.outcome === "accepted") showToast("Instalando o CMD-ZERO...");
+      return;
+    }
+    closeModal("menuModal");
+    if (!/^https?:$/.test(location.protocol)) {
+      showInfo("Instalar app", "Para instalar, abra o jogo pelo site (https://ederdandan.github.io/enigma-cmd/). Aberto direto do arquivo não dá para instalar.");
+    } else if (isIOS) {
+      showInfo("Instalar no iPhone / iPad", "1) Abra o jogo no Safari.\n2) Toque em Compartilhar (o quadrado com a seta para cima).\n3) Escolha \"Adicionar à Tela de Início\" e confirme.\n\nO CMD-ZERO vai aparecer como um app e funciona offline.");
+    } else {
+      showInfo("Instalar app", "Abra o menu do navegador (⋮) e escolha \"Instalar CMD-ZERO\" ou \"Adicionar à tela inicial\". No computador também aparece um ícone de instalar na barra de endereço.\n\nObs: o Firefox de computador não instala apps; use Chrome, Edge ou Safari.");
+    }
+  }
+
+  window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault(); // guarda o pedido para o botão do menu
+    deferredInstall = e;
+    renderInstall();
+    if (!state.installHintShown) {
+      state.installHintShown = true;
+      saveState();
+      appendLine("Dica: dá para instalar o CMD-ZERO como app e jogar offline (Menu ⚙ > Instalar app).", "line-dim");
+    }
+  });
+  window.addEventListener("appinstalled", () => {
+    deferredInstall = null;
+    renderInstall();
+    showToast("CMD-ZERO instalado!");
+  });
+  $("btnInstall").addEventListener("click", installApp);
+  renderInstall();
+
   if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
-    window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(() => {}));
+    const hadController = !!navigator.serviceWorker.controller;
+    window.addEventListener("load", () => {
+      navigator.serviceWorker.register("sw.js").then((reg) => {
+        reg.addEventListener("updatefound", () => {
+          const nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener("statechange", () => {
+            // Só avisa se já havia uma versão antiga controlando a página
+            if (nw.state === "activated" && hadController) {
+              appendLine("Nova versão do CMD-ZERO baixada. Recarregue a página para usar.", "line-warn");
+              showToast("Nova versão: recarregue a página");
+            }
+          });
+        });
+      }).catch(() => {});
+    });
   }
 
   // ===================== Início =====================
