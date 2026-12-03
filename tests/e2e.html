@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<title>CMD-ZERO — teste ponta a ponta</title>
+<style>body{font:13px monospace;background:#111;color:#ddd;margin:10px} iframe{width:420px;height:760px;border:1px solid #444;float:right} .ok{color:#6f6} .bad{color:#f66}</style>
+</head>
+<body>
+<iframe id="game"></iframe>
+<h3>CMD-ZERO — teste ponta a ponta</h3>
+<p>Sirva a pasta por http (ex: <code>python -m http.server</code>) e abra <code>/tests/e2e.html</code>.
+Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquistas, tocar-para-inserir e mede a performance.</p>
+<pre id="RESULT">rodando...</pre>
+<script>
+(async function () {
+  const log = [];
+  const fails = [];
+  const check = (cond, msg) => { if (!cond) fails.push(msg); };
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  localStorage.clear();
+  const frame = document.getElementById("game");
+  frame.src = "../index.html";
+  await new Promise((r) => (frame.onload = r));
+  const W = frame.contentWindow;
+  const D = frame.contentDocument;
+  const CZ = W.__CZ;
+  const scr = D.getElementById("consoleScreen");
+
+  // Semente fixa para o teste ser reproduzível
+  CZ.applyNewState(Object.assign(CZ.defaultState(), { seed: 12345 }));
+
+  // Executa um comando e devolve só o texto que ele produziu
+  let errs = [];
+  function out(cmd) {
+    const before = scr.childElementCount;
+    CZ.runCommand(cmd);
+    const lines = [...scr.children].slice(before + 1); // pula o eco do comando
+    lines.filter((l) => l.classList.contains("line-err")).forEach((l) => errs.push(`${cmd} => ${l.textContent}`));
+    return lines.map((l) => l.textContent).join("\n");
+  }
+  const after = (t) => t.slice(t.indexOf(":") + 1).trim();
+  const calc = (e) => out(`calc ${e}`).replace("= ", "").trim();
+  const nums = (t) => (t.match(/\d+/g) || []).map(Number);
+  const envOf = (t, k) => (t.match(new RegExp(`^${k}=(.+)$`, "m")) || [])[1];
+
+  // ---------- 1. Tutorial ----------
+  CZ.go("facil", 1);
+  check(!D.getElementById("coach").hidden, "tutorial: coach não apareceu");
+  const pulse1 = D.querySelector("#quickCmds .chip.pulse");
+  check(pulse1 && pulse1.dataset.cmd === "ls", "tutorial: chip 'ls' não está piscando");
+  pulse1.click();
+  check(D.getElementById("coachStep").textContent.includes("2/4"), "tutorial: não avançou para o passo 2");
+  D.querySelector("#quickCmds .chip.pulse").click();
+  const nota = scr.lastElementChild.textContent;
+  D.querySelector("#quickCmds .chip.pulse").click();
+  const env1 = scr.lastElementChild.textContent;
+  check(D.getElementById("coachStep").textContent.includes("4/4"), "tutorial: não chegou ao passo 4");
+  const prefixo = nota.match(/PREFIXO=(\w+)/)[1];
+  const soma = calc(`${envOf(env1, "VALOR_1")}+${envOf(env1, "VALOR_2")}`);
+  D.getElementById("hashInput").value = `${prefixo}-${soma}`.toLowerCase();
+  D.getElementById("hashForm").requestSubmit();
+  check(CZ.state.tutorialDone, "tutorial: não concluiu");
+  check(CZ.state.coins === 60 + 30, `moedas após fase perfeita: ${CZ.state.coins} (esperado 90)`);
+  check(CZ.state.solved.facil_1 && CZ.state.solved.facil_1.stars === 3, "fase 1 não deu 3 estrelas");
+  check(D.getElementById("coach").hidden, "tutorial: coach continua visível");
+
+  // ---------- 2. Tocar numa palavra coloca na barra ----------
+  CZ.go("facil", 2);
+  CZ.runCommand("env");
+  const envLine = scr.lastElementChild;
+  const rng = D.createRange();
+  rng.setStart(envLine.firstChild, 0);
+  rng.setEnd(envLine.firstChild, 3);
+  const rect = rng.getBoundingClientRect();
+  D.getElementById("cmdInput").value = "";
+  envLine.dispatchEvent(new W.MouseEvent("click", { bubbles: true, clientX: rect.left + 2, clientY: rect.top + rect.height / 2 }));
+  const inserted = D.getElementById("cmdInput").value;
+  const firstVal = envLine.textContent.split("\n")[0].split("=")[1];
+  check(inserted === firstVal, `tocar-para-inserir: inseriu '${inserted}', esperado '${firstVal}'`);
+  D.getElementById("cmdInput").value = "";
+
+  // ---------- 3. Resolver as 120 fases só com o que o terminal mostra ----------
+  const MODES = { facil: "all", medio: "win", dificil: "linux", mago: "win" };
+  const solvers = {
+    envSum: (C) => { const e = out(C.env); return `${after(out(`${C.read} nota.txt`).split("\n")[0]).replace("PREFIXO=", "")}-${calc(`${envOf(e, "VALOR_1")}+${envOf(e, "VALOR_2")}`)}`; },
+    hiddenProd: (C) => { out(C.la); const [a, b] = nums(out(`${C.read} .segredo.txt`)); return `CHAVE-${calc(`${a}*${b}`)}`; },
+    grepLog: (C) => { const m = out(`${C.grep} DADO registro.log`).match(/palavra=(\w+) numero=(\d+)/); return `${m[1]}_${m[2]}`; },
+    rev: (C) => `REV-${after(out("rev inverso.txt"))}`,
+    seqAdd: (C) => { const n = nums(out(`${C.read} serie.txt`)); return `SEQ-${n[2] + (n[2] - n[1])}`; },
+    twoParts: (C) => { const a = after(out(`${C.read} parte1.txt`)); out(C.la); return `${a}-${after(out(`${C.read} .parte2.txt`))}`; },
+    rot13: () => `DEC-${after(out("rot13 cifra.txt"))}`,
+    pastas: (C) => { out(C.ls); out("cd cofre"); out(C.ls); out("cd fundo"); check(CZ.cwd === "cofre/fundo", "cd não entrou em cofre/fundo"); return `PASTA-${after(out(`${C.read} senha.txt`))}`; },
+    envDiff: (C) => { const e = out(C.env); return `CONTA-${envOf(e, "BASE")}-${calc(`${envOf(e, "A")}+${envOf(e, "B")}-${envOf(e, "C")}`)}`; },
+    grepCount: (C) => `ERROS-${nums(out(C.count("ERRO", "eventos.log"))).pop()}`,
+    acrostic: (C) => `ACR-${out(`${C.read} poema.txt`).split("\n").map((l) => l[0]).join("")}`,
+    binary: (C) => `BIN-${calc("0b" + after(out(`${C.read} binario.txt`)))}`,
+    rot13Hidden: (C) => { out(C.la); return `R13-${after(out("rot13 .msg.txt"))}`; },
+    seqSquare: (C) => { const n = nums(out(`${C.read} quadrados.txt`)); const r = Math.sqrt(n[3]) + 1; return `QUAD-${r * r}`; },
+    twoPartsRev: (C) => { const a = after(out(`${C.read} parte1.txt`).split("\n")[0]); out(C.la); return `TROCA-${a}-${after(out("rev .parte2.txt"))}`; },
+    morse: () => `MORSE-${after(out("morse radio.txt"))}`,
+    timestamp: (C) => { const h = envOf(out(C.env), "HORA_SUSPEITA"); return `HORA-${out(`${C.grep} ${h} acesso.log`).match(/usuario=(\w+)/)[1]}`; },
+    caesar: (C) => { const k = envOf(out(C.env), "DESLOCAMENTO"); return `CES-${after(out(`caesar -${k} cesar.txt`))}`; },
+    base64: () => `B64-${after(out("base64 -d dados.b64"))}`,
+    seqMul: (C) => { const n = nums(out(`${C.read} geo.txt`)); return `GEO-${n[2] * (n[2] / n[1])}`; },
+    hexWord: () => `HEX-${after(out("unhex hex.txt"))}`,
+    chain: (C) => { const e = out(C.env); const f = out(`${C.read} ${envOf(e, "ALVO")}`).split("\n")[0]; return `TRILHA-${after(out(`rot13 ${after(f)}`))}-${envOf(e, "CODIGO")}`; },
+    acrosticRev: (C) => `INV-${out(`${C.read} poema.txt`).split("\n").map((l) => l[0]).reverse().join("")}`,
+    binSum: (C) => { const b = out(`${C.read} bits.txt`).match(/[01]{3,}/g); return `SOMA-${calc(`0b${b[0]} + 0b${b[1]}`)}`; },
+    permissoes: (C) => { const name = out(C.ll).split("\n").find((l) => l.startsWith("-rwx")).trim().split(/\s+/).pop(); return `EXEC-${out(`${C.read} ${name}`).split(" ").pop()}`; },
+    b64rot: () => `DUPLA-${after(out(`rot13 ${after(out("base64 -d cofre.dat"))}`))}`,
+    fib: (C) => { const n = nums(out(`${C.read} fib.txt`)); return `FIB-${n[3] + n[4]}`; },
+    caesarHidden: (C) => { out(C.la); const k = nums(out(`${C.read} .chave.txt`))[0]; return `MSG-${after(out(`caesar -${k} msg.txt`))}`; },
+    hexNum: (C) => { const m = out(`${C.grep} CHK sistema.log`).match(/ref=(\w+) valor=(0x\w+)/); return `CHK-${after(out(`rev ${m[1]}`))}-${calc(m[2])}`; },
+    chain3: (C) => {
+      const f1 = envOf(out(C.env), "INICIO");
+      const c1 = out(`${C.read} ${f1}`);
+      const w1 = after(out(`unhex ${after(c1.split("\n")[0])}`));
+      const f2 = c1.match(/arquivo: (\S+)/)[1];
+      return `LAB-${w1}-${after(out(`base64 -d ${f2}`))}`;
+    },
+    revRot: () => `NEXO-${after(out(`rev ${after(out("rot13 nexo.txt"))}`))}`,
+    xor: (C) => `XOR-${after(out(`xor ${envOf(out(C.env), "CHAVE_XOR")} bytes.txt`))}`,
+    deepdir: (C) => {
+      for (const d of [".sistema", ".nucleo", ".cofre"]) {
+        check(out(C.la).includes(d + "/"), `deepdir: ${d}/ não aparece com ${C.la}`);
+        out(`cd ${d}`);
+      }
+      return `RAIZ-${after(out("morse sinal.txt"))}`;
+    }
+  };
+
+  const CMDS = {
+    win: { ls: "dir", la: "dir /a", ll: "dir /q", read: "type", env: "set", grep: "findstr", count: (t, f) => `find /c "${t}" ${f}` },
+    unix: { ls: "ls", la: "ls -a", ll: "ls -l", read: "cat", env: "env", grep: "grep", count: (t, f) => `grep -c ${t} ${f}` }
+  };
+
+  let tierModals = 0;
+  for (const tier of ["facil", "medio", "dificil", "mago"]) {
+    CZ.state.osMode = MODES[tier];
+    const C = MODES[tier] === "win" ? CMDS.win : CMDS.unix;
+    for (const lvl of CZ.levels[tier]) {
+      if (CZ.state.solved[lvl.id]) continue;
+      CZ.go(tier, lvl.index);
+      errs = [];
+      let ans;
+      try { ans = solvers[lvl.kind](C); } catch (e) { ans = "EXCEÇÃO " + e.message; }
+      errs.forEach((e) => fails.push(`${lvl.id} (${lvl.kind}): ${e}`));
+      check(ans === lvl.answer, `${lvl.id} (${lvl.kind}): derivou '${ans}', esperado '${lvl.answer}'`);
+      CZ.validateAnswer(ans.toLowerCase());
+      check(!!CZ.state.solved[lvl.id], `${lvl.id}: resposta não aceita`);
+      await sleep(0);
+    }
+    await sleep(1000);
+    if (D.getElementById("tierModal").classList.contains("open")) {
+      tierModals++;
+      D.getElementById("tierModal").classList.remove("open");
+    }
+  }
+  check(tierModals === 4, `modal de nível concluído abriu ${tierModals}/4 vezes`);
+  check(Object.keys(CZ.state.solved).length === 120, `resolvidas: ${Object.keys(CZ.state.solved).length}/120`);
+
+  // ---------- 4. Conquistas e erros/dicas ----------
+  const ach = Object.keys(CZ.state.achievements);
+  ["primeiro", "tutorial", "semdica5", "perfeito10", "explorador", "radio", "imperador", "decodificador", "rico", "t_facil", "t_medio", "t_dificil", "t_mago", "arquimago", "lenda"]
+    .forEach((id) => check(ach.includes(id), `conquista não liberada: ${id}`));
+
+  // Fase nova com erros e dicas: 1 estrela e bônus menor
+  CZ.applyNewState(Object.assign(CZ.defaultState(), { seed: 777, tutorialDone: true, coins: 200 }));
+  CZ.go("facil", 1);
+  CZ.validateAnswer("ERRADO");
+  CZ.validateAnswer("ERRADO2");
+  CZ.state.unlockedHints.facil_1 = [0, 1];
+  const c0 = CZ.state.coins;
+  CZ.validateAnswer(CZ.levels.facil[0].answer);
+  check(CZ.state.solved.facil_1.stars === 1, `estrelas com 2 dicas: ${CZ.state.solved.facil_1.stars}`);
+  check(CZ.state.coins - c0 === 15, `bônus com dicas e erros: ${CZ.state.coins - c0} (esperado 15)`);
+
+  // Sementes diferentes geram respostas diferentes
+  CZ.applyNewState(Object.assign(CZ.defaultState(), { seed: 778 }));
+  const other = CZ.levels.medio.map((l) => l.answer).join();
+  CZ.applyNewState(Object.assign(CZ.defaultState(), { seed: 777 }));
+  check(other !== CZ.levels.medio.map((l) => l.answer).join(), "sementes diferentes geraram as mesmas respostas");
+
+  // Exportar/importar: sanitizeState mantém o progresso
+  const round = CZ.sanitizeState(JSON.parse(JSON.stringify(CZ.state)));
+  check(round.seed === CZ.state.seed && round.coins === CZ.state.coins, "sanitizeState perdeu dados");
+  // Versão antiga: zera progresso, mantém perfil
+  const old = CZ.sanitizeState({ levelsVersion: 3, name: "Zé", solved: { facil_1: true }, coins: 999 });
+  check(old.name === "Zé" && !old.solved.facil_1 && old.coins === 60, "migração de versão antiga falhou");
+
+  // ---------- 5. Performance ----------
+  CZ.go("mago", 5);
+  let t = performance.now();
+  for (let k = 0; k < 600; k++) CZ.runCommand(k % 2 ? "ls -a" : "env");
+  const perCmd = (performance.now() - t) / 600;
+  check(scr.childElementCount <= 400, `console passou do limite: ${scr.childElementCount} linhas`);
+  t = performance.now();
+  for (let k = 0; k < 300; k++) CZ.renderUI();
+  const perRender = (performance.now() - t) / 300;
+  t = performance.now();
+  for (let k = 0; k < 50; k++) W.CZLevels.buildLevels(k + 1);
+  const perBuild = (performance.now() - t) / 50;
+  const nav = W.performance.getEntriesByType("navigation")[0];
+  log.push(`performance: comando ${perCmd.toFixed(3)} ms | renderUI ${perRender.toFixed(3)} ms | buildLevels ${perBuild.toFixed(2)} ms | DOMContentLoaded ${nav ? nav.domContentLoadedEventEnd.toFixed(0) : "?"} ms | linhas no console ${scr.childElementCount}`);
+  check(perCmd < 5, `comando lento: ${perCmd.toFixed(2)} ms`);
+  check(perRender < 5, `renderUI lento: ${perRender.toFixed(2)} ms`);
+
+  // ---------- 6. Terminal sem barra de rolagem, rolando pelo teclado ----------
+  await sleep(50);
+  const bw = scr.offsetWidth - scr.clientWidth - 2; // 2 = bordas de 1px
+  check(bw === 0, `console mostra barra de rolagem (${bw}px)`);
+  scr.scrollTop = scr.scrollHeight;
+  const bottom = scr.scrollTop;
+  D.getElementById("cmdInput").dispatchEvent(new W.KeyboardEvent("keydown", { key: "PageUp", bubbles: true, cancelable: true }));
+  check(scr.scrollTop < bottom, "PageUp não rolou o terminal");
+  const mid = scr.scrollTop;
+  D.getElementById("cmdInput").dispatchEvent(new W.KeyboardEvent("keydown", { key: "ArrowDown", shiftKey: true, bubbles: true, cancelable: true }));
+  check(scr.scrollTop > mid, "Shift+seta para baixo não rolou o terminal");
+
+  const res = document.getElementById("RESULT");
+  res.className = fails.length ? "bad" : "ok";
+  res.textContent = (fails.length ? `FALHOU (${fails.length}):\n- ${fails.join("\n- ")}` : "OK: todos os testes passaram") + "\n" + log.join("\n");
+})().catch((e) => {
+  const res = document.getElementById("RESULT");
+  res.className = "bad";
+  res.textContent = "ERRO NO TESTE: " + e.stack;
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,41 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head><meta charset="UTF-8" /><title>CMD-ZERO — performance</title></head>
+<body style="font:13px monospace;background:#111;color:#ddd">
+<!-- Sirva por http e abra /tests/perf.html. Mede em tempo real (roda tudo de forma síncrona no load). -->
+<pre id="RESULT">rodando...</pre>
+<iframe id="game" style="width:420px;height:760px"></iframe>
+<script>
+  localStorage.clear();
+  const t0 = performance.now();
+  const frame = document.getElementById("game");
+  frame.onload = function () {
+    const W = frame.contentWindow, CZ = W.__CZ, scr = frame.contentDocument.getElementById("consoleScreen");
+    const loadMs = performance.now() - t0;
+    const nav = W.performance.getEntriesByType("navigation")[0];
+    const time = (n, fn) => { const s = performance.now(); for (let k = 0; k < n; k++) fn(k); return (performance.now() - s) / n; };
+    CZ.go("mago", 5);
+    const cmd = time(1000, (k) => CZ.runCommand(["ls -a", "env", "cat nexo.txt", "help"][k % 4]));
+    const cmdFull = time(300, () => CZ.runCommand("help")); // console cheio (400 linhas)
+    const render = time(500, () => CZ.renderUI());
+    const boot = time(200, () => CZ.renderBoot());
+    const build = time(50, (k) => W.CZLevels.buildLevels(k + 1));
+    const stateKb = (JSON.stringify(CZ.state).length / 1024).toFixed(1);
+    const s = performance.now();
+    for (let k = 0; k < 100; k++) W.localStorage.setItem("perf_tmp", JSON.stringify(CZ.state));
+    const save = (performance.now() - s) / 100;
+    W.localStorage.removeItem("perf_tmp");
+    document.getElementById("RESULT").textContent = [
+      `carregar iframe (rede local + parse + init): ${loadMs.toFixed(0)} ms`,
+      `DOMContentLoaded: ${nav.domContentLoadedEventEnd.toFixed(0)} ms | load: ${nav.loadEventEnd.toFixed(0)} ms`,
+      `comando (média): ${cmd.toFixed(3)} ms | com console cheio: ${cmdFull.toFixed(3)} ms`,
+      `renderUI: ${render.toFixed(3)} ms | renderBoot: ${boot.toFixed(3)} ms`,
+      `buildLevels (120 fases): ${build.toFixed(2)} ms`,
+      `estado salvo: ${stateKb} KB | escrita localStorage: ${save.toFixed(3)} ms`,
+      `linhas no console: ${scr.childElementCount}`
+    ].join("\n");
+  };
+  frame.src = "../index.html";
+</script>
+</body>
+</html>

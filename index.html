@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#070b08" />
+  <meta name="description" content="CMD-ZERO: jogo de enigmas num terminal. Aprenda comandos de Windows, Linux e macOS resolvendo 120 fases." />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-title" content="CMD-ZERO" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="CMD-ZERO — Enigmas no Terminal" />
+  <meta property="og:description" content="120 fases de enigmas num terminal. Aprenda comandos de Windows, Linux e macOS jogando." />
+  <meta property="og:url" content="https://ederdandan.github.io/enigma-cmd/" />
+  <meta property="og:image" content="https://ederdandan.github.io/enigma-cmd/icons/icon-512.png" />
+  <meta name="twitter:card" content="summary" />
+  <title>CMD-ZERO // Enigmas no Terminal</title>
+  <link rel="icon" type="image/svg+xml" href="icons/icon.svg" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="css/style.css" />
+</head>
+<body>
+  <div class="app" id="appRoot">
+    <header class="topbar">
+      <div class="brand" id="brand">
+        <svg class="brand-logo" viewBox="0 0 64 64" aria-hidden="true">
+          <rect x="3.5" y="3.5" width="57" height="57" rx="11" fill="none" stroke="currentColor" stroke-width="4" />
+          <path d="M15 22l12 10-12 10" fill="none" stroke="currentColor" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" />
+          <rect x="31" y="39" width="18" height="6" rx="2" fill="currentColor" />
+        </svg>
+        <span class="brand-title">CMD-ZERO</span>
+        <span class="hold-bar" id="holdBar"></span>
+      </div>
+
+      <div class="top-actions">
+        <select class="sel" id="tierSelect" aria-label="Nível">
+          <option value="facil">Fácil</option>
+          <option value="medio">Médio</option>
+          <option value="dificil">Difícil</option>
+          <option value="mago">Mago</option>
+        </select>
+        <select class="sel" id="nodeSelect" aria-label="Fase"></select>
+        <button class="btn" id="btnHints" type="button">Dicas</button>
+        <button class="btn icon" id="btnMenu" type="button" aria-label="Menu e configurações" title="Menu">⚙</button>
+      </div>
+    </header>
+
+    <div class="status-strip">
+      <button class="op-pill" id="btnProfile" type="button" title="Editar perfil">
+        <img id="opPhoto" class="op-thumb" style="display:none" alt="" />
+        <span id="opName">[_] Operador</span>
+      </button>
+      <div class="progress" title="Progresso do nível">
+        <div class="progress-bar"><div class="progress-fill" id="progressFill"></div></div>
+        <strong id="progressText">0/30</strong>
+        <span id="starText">★0</span>
+      </div>
+      <span class="coins" title="Moedas">◎ <strong id="coinCount">60</strong></span>
+    </div>
+
+    <main class="terminal-wrap">
+      <section class="mission-box">
+        <div class="title" id="missionTitle">Carregando...</div>
+        <div id="missionDesc"></div>
+        <div class="format" id="missionFormat"></div>
+      </section>
+
+      <section class="console-screen" id="consoleScreen" aria-live="polite" title="Toque numa palavra para colocá-la na barra"></section>
+
+      <div class="coach" id="coach" hidden>
+        <div class="coach-text"><span class="coach-step" id="coachStep"></span> <span id="coachText"></span></div>
+        <button class="coach-skip" id="coachSkip" type="button">pular</button>
+      </div>
+
+      <div class="quick-cmds" id="quickCmds"></div>
+    </main>
+
+    <footer class="bottom-dock">
+      <div class="ac-box" id="acBox" role="listbox"></div>
+
+      <form class="prompt-row" id="cmdForm">
+        <span class="prompt-label" id="promptPrefix">$</span>
+        <input class="cmd-input" id="cmdInput" type="text" placeholder="Digite um comando (ex: help)" aria-label="Comando"
+          autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" enterkeyhint="go" />
+        <button class="btn" type="submit">Executar</button>
+      </form>
+
+      <form class="hash-row" id="hashForm">
+        <input class="hash-input" id="hashInput" type="text" placeholder="Resposta final (ex: PALAVRA-123)" aria-label="Resposta do enigma"
+          autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" enterkeyhint="send" />
+        <button class="btn" type="button" id="btnPaste" title="Colar da área de transferência">Colar</button>
+        <button class="btn primary" type="submit">Enviar</button>
+      </form>
+    </footer>
+  </div>
+
+  <div class="sticker-toast" id="stickerToast" role="status"></div>
+
+  <!-- Perfil (opcional) -->
+  <div class="modal-backdrop" id="loginModal">
+    <div class="modal" role="dialog" aria-labelledby="loginTitle">
+      <h3 id="loginTitle">Seu Perfil</h3>
+      <p>Opcional. Escolha um ícone, use a câmera ou uma foto da galeria. Fica salvo só no seu navegador.</p>
+      <div class="avatar-grid" id="avatarGrid"></div>
+      <div class="preview-box">
+        <img id="loginPhotoPreview" style="display:none" alt="Prévia" />
+        <span id="loginAvatarPreview" style="font-weight:700; color:var(--accent);">[_]</span>
+        <span>Avatar do terminal</span>
+      </div>
+      <div class="menu-row">
+        <button class="btn" type="button" id="btnOpenCam">Câmera</button>
+        <label class="btn" for="galleryFile">Galeria</label>
+        <input type="file" id="galleryFile" accept="image/*" style="display:none" />
+      </div>
+      <div id="camArea" style="display:none; flex-direction:column; gap:6px;">
+        <video id="camVideo" autoplay playsinline muted></video>
+        <canvas id="camCanvas" style="display:none"></canvas>
+        <div class="menu-row">
+          <button class="btn primary" type="button" id="btnSnap">Capturar</button>
+          <button class="btn" type="button" id="btnCloseCam">Fechar câmera</button>
+        </div>
+      </div>
+      <input class="cmd-input" id="loginNickInput" type="text" maxlength="20" placeholder="Seu codinome" />
+      <div class="modal-footer">
+        <button class="btn primary" type="button" id="btnSaveLogin">Salvar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Menu -->
+  <div class="modal-backdrop" id="menuModal">
+    <div class="modal" role="dialog" aria-labelledby="menuTitle">
+      <h3 id="menuTitle">Menu</h3>
+
+      <h4>Jogo</h4>
+      <div class="menu-row">
+        <button class="btn" type="button" id="btnHelp">Como jogar</button>
+        <button class="btn" type="button" id="btnTutorial">Refazer tutorial</button>
+        <button class="btn" type="button" id="btnFullscreen">Tela cheia</button>
+      </div>
+
+      <h4>Sistema operacional dos comandos</h4>
+      <div class="menu-row">
+        <select class="sel" id="osSelect" aria-label="Sistema operacional">
+          <option value="all">Todos (Windows + Linux + macOS)</option>
+          <option value="win">Windows (dir, type, set, findstr)</option>
+          <option value="linux">Linux (ls, cat, env, grep)</option>
+          <option value="mac">macOS (ls, cat, env, grep, open)</option>
+          <option value="other">BSD / Unix (ls, cat, env, grep, uname)</option>
+        </select>
+      </div>
+
+      <h4>Aparência e som</h4>
+      <div class="menu-row">
+        <button class="btn" type="button" id="btnTheme">Tema</button>
+        <button class="btn" type="button" id="btnFontDown" aria-label="Diminuir fonte">A−</button>
+        <span id="fontLabel" style="font-size:12px">100%</span>
+        <button class="btn" type="button" id="btnFontUp" aria-label="Aumentar fonte">A+</button>
+        <button class="btn" type="button" id="btnSound">Som: ligado</button>
+      </div>
+
+      <h4>Conquistas <span id="achCount"></span></h4>
+      <div class="ach-list" id="achList"></div>
+
+      <h4>Progresso</h4>
+      <p style="font-size:12px; color:var(--fg-dim)">O progresso fica salvo no navegador. Exporte um arquivo para não perder ao limpar dados ou trocar de aparelho.</p>
+      <div class="menu-row">
+        <button class="btn" type="button" id="btnExport">Exportar</button>
+        <label class="btn" for="importFile">Importar</label>
+        <input type="file" id="importFile" accept="application/json,.json" style="display:none" />
+        <button class="btn danger" type="button" id="btnReset">Reiniciar tudo</button>
+      </div>
+
+      <div class="modal-footer">
+        <button class="btn primary" type="button" data-close>Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Como jogar -->
+  <div class="modal-backdrop" id="helpModal">
+    <div class="modal" role="dialog" aria-labelledby="helpTitle">
+      <h3 id="helpTitle">Como Jogar</h3>
+      <p id="helpBody"></p>
+      <div class="modal-footer">
+        <button class="btn" type="button" data-close>Fechar</button>
+        <button class="btn primary" type="button" id="btnNextHelp">Próximo</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Dicas -->
+  <div class="modal-backdrop" id="hintsModal">
+    <div class="modal" role="dialog" aria-labelledby="hintsTitle">
+      <h3 id="hintsTitle">Dicas</h3>
+      <p style="font-size:12px; color:var(--fg-dim)">Usar dicas reduz as estrelas e o bônus da fase.</p>
+      <div id="hintsList" style="display:flex; flex-direction:column; gap:8px;"></div>
+      <div class="modal-footer">
+        <button class="btn primary" type="button" data-close>Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Nível concluído -->
+  <div class="modal-backdrop" id="tierModal">
+    <div class="modal" role="dialog" aria-labelledby="tierTitle">
+      <h3 id="tierTitle">Nível concluído!</h3>
+      <p id="tierStory"></p>
+      <div class="summary-grid" id="tierSummary"></div>
+      <div class="modal-footer">
+        <button class="btn" type="button" id="btnShare">Compartilhar</button>
+        <button class="btn primary" type="button" id="btnNextTier">Próximo nível</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Modo dev (?dev=1): resposta da fase atual -->
+  <div class="modal-backdrop" id="devModal">
+    <div class="modal" role="dialog">
+      <h3>Dev — Fase Atual</h3>
+      <p id="devInfo"></p>
+      <div class="hint-card" id="devSolutionBox"></div>
+      <div class="modal-footer">
+        <button class="btn" type="button" id="btnFillSolution">Preencher</button>
+        <button class="btn primary" type="button" data-close>Fechar</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="js/levels.js"></script>
+  <script src="js/story.js"></script>
+  <script src="js/audio.js"></script>
+  <script src="js/app.js"></script>
+</body>
+</html>

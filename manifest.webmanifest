@@ -1,0 +1,18 @@
+{
+  "name": "CMD-ZERO — Enigmas no Terminal",
+  "short_name": "CMD-ZERO",
+  "description": "Jogo de enigmas num terminal: 120 fases para aprender comandos de Windows, Linux e macOS.",
+  "lang": "pt-BR",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#070b08",
+  "theme_color": "#070b08",
+  "icons": [
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" },
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "icons/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}
