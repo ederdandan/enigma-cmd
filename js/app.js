@@ -7,8 +7,9 @@
   const SFX = window.CZAudio;
 
   const STORAGE_KEY = "cmd_zero_multios_sim_v2";
-  const LEVELS_VERSION = 5; // muda quando os enigmas mudam: zera progresso, mantém perfil
+  const LEVELS_VERSION = 6; // muda quando os enigmas mudam: zera progresso, mantém perfil
   const TIERS = LV.TIERS;
+  const PER = LV.PER_TIER; // fases por nível
   const TIER_LABELS = { facil: "Fácil", medio: "Médio", dificil: "Difícil", mago: "Mago" };
   const AVATARS = ["[_]", "{#}", "</>", "[*]", "(o)", ">>"];
   const THEMES = ["phosphor", "dos07", "amber", "blue1f", "lightf0", "light71"];
@@ -40,7 +41,7 @@
     },
     {
       t: "Como Jogar — 3/4: Ferramentas",
-      b: "rot13, rev, caesar -N, base64 -d, unhex, morse, xor e calc (aceita 0b101 e 0x1F). Aceitam texto, arquivo ou pipe: cat dados.b64 | base64 -d. Rede simulada: ping, nslookup, nmap, nc, curl e ssh. Dica de celular: toque numa palavra do terminal para colocá-la na barra."
+      b: "Cada fase ensina um comando novo. Digite help: o topo mostra o manual do que é novo NESTA FASE (como usar, sem entregar a resposta). man <comando> mostra o manual de um comando. Pipes encadeiam ferramentas: cat dados.b64 | base64 -d. Dica de celular: toque numa palavra do terminal para colocá-la na barra."
     },
     {
       t: "Como Jogar — 4/4: Estrelas e Moedas",
@@ -53,11 +54,12 @@
     { id: "tutorial", name: "Aprendiz", desc: "Conclua o tutorial." },
     { id: "semdica5", name: "Mente Afiada", desc: "5 fases seguidas sem dicas." },
     { id: "perfeito10", name: "Precisão", desc: "10 fases com 3 estrelas." },
-    { id: "explorador", name: "Explorador", desc: "Resolva um enigma de pastas.", kinds: ["pastas", "deepdir"] },
-    { id: "radio", name: "Radioamador", desc: "Traduza código Morse.", kinds: ["morse", "deepdir"] },
-    { id: "imperador", name: "Imperador", desc: "Quebre uma cifra de César.", kinds: ["caesar", "caesarHidden"] },
-    { id: "decodificador", name: "Decodificador", desc: "Decodifique Base64.", kinds: ["base64", "triple", "chain3", "netCurl"] },
-    { id: "rede", name: "Administrador de Rede", desc: "Resolva um enigma de rede (ping, DNS, portas).", kinds: ["netPing", "netDns", "netPort"] },
+    { id: "explorador", name: "Explorador", desc: "Ache um arquivo perdido em pastas.", kinds: ["treeFind", "findName"] },
+    { id: "radio", name: "Radioamador", desc: "Traduza código Morse.", kinds: ["morse"] },
+    { id: "imperador", name: "Imperador", desc: "Quebre uma cifra de César sem a chave.", kinds: ["caesarBrute"] },
+    { id: "decodificador", name: "Decodificador", desc: "Desfaça várias camadas de codificação.", kinds: ["triple", "chain3"] },
+    { id: "rede", name: "Administrador de Rede", desc: "Resolva um enigma de rede (ping, DNS, rota).", kinds: ["netPing", "netDns", "ttlOs", "traceroute"] },
+    { id: "sysadmin", name: "Sysadmin", desc: "Encerre um processo descontrolado.", kinds: ["psKill", "psParent"] },
     { id: "hacker", name: "Acesso Remoto", desc: "Entre num servidor por SSH.", kinds: ["netSsh", "netPivot"] },
     { id: "analista", name: "Caçador de Logs", desc: "Encontre o atacante com pipes.", kinds: ["logTop"] },
     { id: "rico", name: "Cofre Cheio", desc: "Junte 300 moedas." },
@@ -66,7 +68,7 @@
     { id: "t_dificil", name: "Criptógrafo", desc: "Conclua o nível Difícil." },
     { id: "t_mago", name: "Mago do Terminal", desc: "Conclua o nível Mago." },
     { id: "arquimago", name: "Arquimago", desc: "Conclua o Mago sem nenhuma dica." },
-    { id: "lenda", name: "Lenda", desc: "Conclua as 120 fases." }
+    { id: "lenda", name: "Lenda", desc: "Conclua todas as fases." }
   ];
 
   // ===================== Estado =====================
@@ -112,7 +114,7 @@
     if (!THEMES.includes(s.theme)) s.theme = "phosphor";
     if (!["all", "win", "linux", "mac", "other"].includes(s.osMode)) s.osMode = "all";
     s.currentByTier = Object.assign({ facil: 1, medio: 1, dificil: 1, mago: 1 }, s.currentByTier);
-    TIERS.forEach((t) => { s.currentByTier[t] = Math.min(30, Math.max(1, parseInt(s.currentByTier[t], 10) || 1)); });
+    TIERS.forEach((t) => { s.currentByTier[t] = Math.min(PER, Math.max(1, parseInt(s.currentByTier[t], 10) || 1)); });
     s.installedPkgs = Array.isArray(s.installedPkgs) ? [...new Set(s.installedPkgs.filter((p) => INSTALLABLE_PKGS[p]))] : [];
     s.history = Array.isArray(s.history) ? s.history.slice(-80) : [];
     s.fontScale = Math.min(1.4, Math.max(0.8, Number(s.fontScale) || 1));
@@ -158,7 +160,9 @@
   const run = {
     cwd: "", localCwd: "", wrong: 0, levelId: "", histIndex: state.history.length, acItems: [], acActive: 0, lastInput: "cmd",
     session: null, // sessão ssh: { host, user }
-    pending: null // aguardando senha do ssh: { host, user, tries }
+    pending: null, // aguardando senha do ssh: { host, user, tries }
+    fs: new Map(), // cópia dos arquivos de cada máquina nesta fase (tar -x, chmod e kill alteram a cópia)
+    procs: new Map() // cópia da lista de processos de cada máquina
   };
 
   const $ = (id) => document.getElementById(id);
@@ -176,18 +180,47 @@
       run.wrong = 0;
       run.session = null;
       run.pending = null;
+      run.fs = new Map();
+      run.procs = new Map();
       setPasswordMode(false);
     }
   }
 
   // ===================== Sistema de arquivos (local ou da sessão ssh) =====================
-  const entryContent = (v) => (typeof v === "object" ? v.content : v);
-  const curFiles = (lvl) => (run.session ? run.session.host.ssh.files : lvl.files);
+  // Uma entrada é texto, ou { content, mode, size, link, tar, zip }.
+  // tar/zip são pacotes compactados: lidos direto, mostram bytes ilegíveis.
+  const GZ_BYTES = "\u001f\u008b\u0008\u0000¤æµÿØÆð©þ¼×®¶Þ§¿";
+  function entryContent(v) {
+    if (!v || typeof v !== "object") return v;
+    if (v.tar) return GZ_BYTES + GZ_BYTES.split("").reverse().join("");
+    if (v.zip) return "PK\u0003\u0004" + GZ_BYTES;
+    return v.content ?? "";
+  }
+  const isObj = (v) => v && typeof v === "object";
+  const cloneFiles = (src) => Object.fromEntries(Object.entries(src || {}).map(([k, v]) => [k, isObj(v) ? { ...v } : v]));
+  // Cada máquina (local ou servidor ssh) ganha uma cópia própria dos arquivos ao entrar na fase.
+  function curFiles(lvl) {
+    const owner = run.session ? run.session.host : lvl;
+    if (!run.fs.has(owner)) run.fs.set(owner, cloneFiles(run.session ? run.session.host.ssh.files : lvl.files));
+    return run.fs.get(owner);
+  }
+  function curProcs(lvl) {
+    const owner = run.session ? run.session.host : lvl;
+    const src = run.session ? run.session.host.ssh.procs : lvl.procs;
+    if (!run.procs.has(owner)) run.procs.set(owner, (src || defaultProcs()).map((p) => ({ ...p })));
+    return run.procs.get(owner);
+  }
+  const defaultProcs = () => [
+    { pid: 1, ppid: 0, user: "root", cpu: 0.0, cmd: "/sbin/init" },
+    { pid: 412, ppid: 1, user: "root", cpu: 0.1, cmd: "/usr/sbin/sshd" },
+    { pid: 980, ppid: 1, user: "op", cpu: 0.0, cmd: "bash" }
+  ];
   const curEnv = (lvl) => (run.session ? run.session.host.ssh.env : lvl.envVars);
   const fileKeys = (lvl) => Object.keys(curFiles(lvl));
 
   function resolvePath(rel) {
-    const p = String(rel || "").replace(/\\/g, "/").replace(/^[a-z]:/i, "");
+    // /home/<usuario>/ e ~/ apontam para a pasta inicial da fase
+    const p = String(rel || "").replace(/\\/g, "/").replace(/^[a-z]:/i, "").replace(/^\/home\/[^/]+(\/|$)/, "~/");
     const absolute = p.startsWith("/") || p.startsWith("~");
     const segs = absolute ? [] : run.cwd.split("/").filter(Boolean);
     p.replace(/^~\/?/, "").split("/").forEach((x) => {
@@ -228,10 +261,33 @@
 
   const visibleEntries = (lvl, dir, showHidden) => dirEntries(lvl, dir).filter((e) => showHidden || !e.name.startsWith("."));
 
-  function readFile(lvl, rel) {
+  // Lê um arquivo; links são seguidos até o destino.
+  function readFile(lvl, rel, depth) {
     const k = findFile(lvl, rel);
-    return k ? entryContent(curFiles(lvl)[k]) : null;
+    if (!k) return null;
+    const v = curFiles(lvl)[k];
+    if (isObj(v) && v.link) return (depth || 0) > 5 ? null : readFile(lvl, "/" + v.link, (depth || 0) + 1);
+    return entryContent(v);
   }
+  const entryOf = (lvl, rel) => { const k = findFile(lvl, rel); return k ? curFiles(lvl)[k] : null; };
+  const entrySize = (v) => (isObj(v) && v.size) || String(entryContent(v) || "").length;
+
+  // Coringas: * e ? casam nomes da pasta indicada (ordem alfabética, como no shell).
+  function expandGlob(lvl, arg) {
+    const a = cleanArg(arg);
+    if (!/[*?]/.test(a)) return [a];
+    const slash = a.lastIndexOf("/");
+    const dirPart = slash >= 0 ? a.slice(0, slash) : "";
+    const pat = a.slice(slash + 1);
+    const re = new RegExp("^" + pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i");
+    const dir = findDir(lvl, dirPart || ".");
+    if (dir === null) return [a];
+    const hits = dirEntries(lvl, dir).filter((e) => re.test(e.name) && (pat.startsWith(".") || !e.name.startsWith(".")))
+      .map((e) => (dirPart ? `${dirPart}/` : "") + e.name)
+      .sort();
+    return hits.length ? hits : [a];
+  }
+  const expandAll = (lvl, list) => list.flatMap((x) => expandGlob(lvl, x));
 
   // Entrada de um pipe (cmd1 | cmd2): o texto que o comando anterior produziu
   let io = null; // { stdin, capture, buf, failed }
@@ -288,12 +344,14 @@
     }
   }
 
-  const NET_CMDS = ["ping", "nslookup", "host", "dig", "arp", "nmap", "nc", "telnet", "curl", "wget", "ssh", "exit", "logout", "hostname"];
+  const NET_CMDS = ["ping", "nslookup", "host", "dig", "arp", "nmap", "nc", "telnet", "curl", "wget", "ssh", "exit", "logout", "hostname", "traceroute", "tracert", "netstat", "ss"];
+  // Ferramentas simuladas que valem em qualquer modo (o jogo ensina as duas famílias)
+  const SYS_CMDS = ["head", "tail", "wc", "uniq", "cut", "tr", "sed", "awk", "diff", "fc", "readlink", "tar", "unzip", "ps", "tasklist", "kill", "taskkill", "chmod", "file", "strings", "md5sum", "certutil", "du", "which", "where", "crontab", "date"];
 
   function getAllowedCommands() {
-    const base = ["help", "clear", "cls", "cd", "rot13", "rev", "caesar", "base64", "b64", "unhex", "morse", "xor", "calc", "sort", "head", "tail", "wc", "uniq", "cut", "pkg", "apt", "brew", "winget", "install", "os", "fullscreen", "imersivo", ...NET_CMDS];
+    const base = ["help", "man", "clear", "cls", "cd", "echo", "rot13", "rev", "caesar", "base64", "b64", "unhex", "morse", "xor", "calc", "sort", "pkg", "apt", "brew", "winget", "install", "os", "fullscreen", "imersivo", ...NET_CMDS, ...SYS_CMDS];
     const win = ["dir", "type", "set", "findstr", "find", "ipconfig"];
-    const unix = ["ls", "cat", "env", "grep", "pwd", "ifconfig", "ip"];
+    const unix = ["ls", "cat", "env", "grep", "find", "pwd", "ifconfig", "ip"];
     const extra = { all: ["open", "uname", "id", "whoami"], win: ["whoami"], linux: ["whoami"], mac: ["open", "whoami"], other: ["uname", "id", "whoami"] };
     let list = [...base];
     // Dentro de uma sessão ssh o servidor é Linux: comandos Unix sempre valem
@@ -326,24 +384,24 @@
 
     const done = solvedIn(state.tier);
     const stars = done.reduce((a, l) => a + state.solved[l.id].stars, 0);
-    $("progressFill").style.width = `${(done.length / 30) * 100}%`;
-    $("progressText").textContent = `${done.length}/30`;
+    $("progressFill").style.width = `${(done.length / PER) * 100}%`;
+    $("progressText").textContent = `${done.length}/${PER}`;
     $("starText").textContent = `★${stars}`;
     $("coinCount").textContent = String(state.coins);
     $("promptPrefix").textContent = getPromptLabel();
     $("tierSelect").value = state.tier;
     [...$("tierSelect").options].forEach((o) => {
-      o.textContent = `${TIER_LABELS[o.value]} ${solvedIn(o.value).length}/30`;
+      o.textContent = `${TIER_LABELS[o.value]} ${solvedIn(o.value).length}/${PER}`;
     });
 
-    // A lista de fases só é refeita quando algo muda (evita recriar 30 <option> a cada comando)
+    // A lista de fases só é refeita quando algo muda (evita recriar as <option> a cada comando)
     const sig = state.tier + "|" + lvl.index + "|" + done.map((l) => l.id + state.solved[l.id].stars).join(",");
     if (sig !== nodeSelectSig) {
       nodeSelectSig = sig;
       const nodeSel = $("nodeSelect");
-      const maxUnlocked = Math.min(30, Math.max(1, state.currentByTier[state.tier], ...done.map((l) => l.index + 1)));
+      const maxUnlocked = Math.min(PER, Math.max(1, state.currentByTier[state.tier], ...done.map((l) => l.index + 1)));
       const frag = document.createDocumentFragment();
-      for (let n = 1; n <= 30; n++) {
+      for (let n = 1; n <= PER; n++) {
         const opt = document.createElement("option");
         const rec = state.solved[`${state.tier}_${n}`];
         opt.value = String(n);
@@ -408,6 +466,14 @@
 
   function renderBoot() {
     enterLevel();
+    // Toda (re)entrada na fase começa com a máquina limpa: arquivos extraídos, processos e ssh voltam ao início.
+    run.fs = new Map();
+    run.procs = new Map();
+    run.session = null;
+    run.pending = null;
+    run.cwd = "";
+    setPasswordMode(false);
+    $("promptPrefix").textContent = getPromptLabel();
     const lvl = getLevel();
     $("consoleScreen").replaceChildren();
     const st = STORY[state.tier];
@@ -416,13 +482,24 @@
       saveState();
       appendLine(`${st.chapter}\n${st.intro}`, "line-story");
     }
-    appendLine(`${st.chapter} | Fase ${String(lvl.index).padStart(2, "0")}/30`, "line-dim");
+    appendLine(`${st.chapter} | Fase ${String(lvl.index).padStart(2, "0")}/${PER}`, "line-dim");
     const rec = state.solved[lvl.id];
     if (rec) appendLine(`Fase já resolvida (${starStr(rec.stars)}). Pode jogar de novo, mas sem moedas.`, "line-dim");
     if (!tutorialActive()) {
       const c = cmdNames();
       appendLine(`Comece com '${c.ls}' para listar e '${c.read} <arquivo>' para ler. Toque numa palavra do terminal para usá-la.`, "line-dim");
+      const novo = phaseManual(lvl).map((t) => t.split(":")[0]);
+      if (novo.length) appendLine(`Novo nesta fase: ${novo.join(", ")}. Digite help para ver como usar.`, "line-warn");
     }
+    focusCmd();
+  }
+
+  // Cursor na barra de comandos ao começar/reiniciar uma fase.
+  // Em tela de toque não foca: o teclado virtual cobriria o texto da fase.
+  function focusCmd() {
+    if (COARSE || document.querySelector(".modal-backdrop.open")) return;
+    const inp = $("cmdInput");
+    if (inp) setTimeout(() => inp.focus({ preventScroll: true }), 0);
   }
 
   // ===================== Tutorial (fase 1 do Fácil) =====================
@@ -513,7 +590,7 @@
 
   function safeCalc(expr) {
     const e = String(expr || "").replace(/[x×]/g, (m, o, s) => (/0$/.test(s.slice(0, o)) ? m : "*")).replace(/,/g, ".").trim();
-    if (!e || !/^[0-9a-fA-FxXbBoO+\-*/%().\s]+$/.test(e)) return null;
+    if (!e || !/^[0-9a-fA-FxXbBoO+\-*/%^&|().\s]+$/.test(e)) return null;
     try {
       const v = Function(`"use strict"; return (${e});`)();
       return typeof v === "number" && isFinite(v) ? v : null;
@@ -526,7 +603,10 @@
     const w = isWinStyle() && !run.session;
     const both = state.osMode === "all" || !!run.session;
     const pick = (win, unix) => (both ? `${win} / ${unix}` : w ? win : unix);
+    const lvl = getLevel();
+    const fase = phaseManual(lvl);
     return [
+      ...(fase.length ? [`NESTA FASE (${lvl.title})`, ...fase.map((t) => "  " + t), ""] : []),
       "ARQUIVOS",
       `  ${pick("dir", "ls")}              lista arquivos e pastas`,
       `  ${pick("dir /a", "ls -a")}        inclui OCULTOS (começam com ponto)`,
@@ -537,18 +617,29 @@
       "TEXTO E LOGS",
       `  ${pick("findstr", "grep")} <termo> [arquivo]   busca linhas${w ? " (/v inverte, /n numera)" : " (-v inverte, -n numera, -c conta)"}`,
       w || both ? "  find /c <termo> <arquivo>   conta linhas" : "",
-      "  head|tail -n N, wc -l, sort [-n -r], uniq -c, cut -d' ' -f N",
+      "  head|tail -n N, wc -l, sort [-n -r], uniq [-c -u], cut -d' ' -f N",
+      "  tr 'ABC' 'XYZ', sed 's/a/b/g', awk '{print $2}', diff a b (fc no Windows)",
+      "  grep -i (ignora maiúsculas), grep -E 'regex', echo $VAR",
       "  PIPE: cmd1 | cmd2   ex: grep FALHA auth.log | wc -l",
+      `  CORINGA: ${pick("type", "cat")} parte*.txt`,
+      "ARQUIVOS ESPECIAIS",
+      `  find . -name "*.x" | dir /s /b *.x   busca em subpastas`,
+      "  file <arq>, strings <arq>, md5sum <arq>, du -s *, readlink <link>",
+      "  tar -tf / -xf <arq.tar.gz>, unzip -P <senha> <arq.zip>, chmod +x <arq>, ./<script>",
+      "SISTEMA",
+      "  ps aux | ps -ef | tasklist   processos;  kill <PID> | taskkill /PID <PID>",
+      "  which <cmd> | where <cmd>, crontab -l, date -d @N",
       "DECODIFICAR",
-      "  rot13, rev, caesar <N>, base64 -d, unhex, morse, xor <chave>",
-      "  calc <conta>   (aceita 0b101 e 0x1F)",
+      "  rot13, rev, caesar <N> (caesar -a testa todos), base64 -d, unhex, morse, xor <chave>",
+      "  calc <conta>   (aceita 0b101, 0o17, 0x1F e ^ para XOR)",
       "  (aceitam texto, arquivo ou pipe)",
       "REDE (simulada, offline)",
-      `  ${pick("ipconfig", "ifconfig")}   seu endereço | arp -a   máquinas na rede`,
-      "  ping <host>   está ligado? | nslookup <nome>   DNS",
-      "  nmap <host>   portas abertas | nc <host> <porta>   conecta numa porta",
-      "  curl http://<host>/<caminho>   baixa página",
+      `  ${pick("ipconfig", "ifconfig")}   seu endereço | arp -a   vizinhos (IP e MAC)`,
+      "  ping <host> | nslookup [-type=TXT] <nome ou IP> | traceroute/tracert <host>",
+      "  nmap <host> | nc <host> <porta> | netstat -an   conexões",
+      "  curl [-I] http://<host>/<caminho>   página (ou só cabeçalhos)",
       "  ssh usuario@host   acesso remoto (exit volta)",
+      "  man <comando>   manual de um comando",
       "OUTROS",
       "  pkg install <tree|xxd|nano|vim> | os <all|win|linux|mac|other>",
       `  fullscreen | imersivo | ${w ? "cls" : "clear"}`,
@@ -559,12 +650,27 @@
   function listCommand(lvl, flags, plain) {
     const showAll = flags.some((f) => f === "/a" || f.startsWith("/a:") || (f.startsWith("-") && f.includes("a")));
     const long = flags.some((f) => f === "/q" || (f.startsWith("-") && !f.startsWith("--") && f.includes("l")));
+    // dir /s /b <padrão>: busca em todas as subpastas (ocultas só com /a)
+    if (flags.includes("/s")) {
+      const pat = cleanArg(plain[0] || "*");
+      const re = new RegExp("^" + pat.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", "i");
+      const base = run.cwd ? run.cwd.toLowerCase() + "/" : "";
+      const hits = fileKeys(lvl).filter((k) => k.toLowerCase().startsWith(base)).map((k) => k.slice(base.length))
+        .filter((rel) => re.test(rel.split("/").pop()) && (showAll || !rel.split("/").some((x) => x.startsWith("."))));
+      if (!hits.length) { out("Arquivo não encontrado", "line-warn"); return; }
+      out(hits.sort().map((h) => ".\\" + h.replace(/\//g, "\\")).join("\n"));
+      return;
+    }
     let dir = run.cwd;
+    if (plain.length > 1 || /[*?]/.test(plain[0] || "")) {
+      const names = expandAll(lvl, plain).filter((n) => findFile(lvl, n));
+      if (names.length) { out(names.map((n) => (long ? longRow(lvl, n.split("/").pop(), curFiles(lvl)[findFile(lvl, n)], false) : n)).join("\n")); return; }
+    }
     if (plain[0]) {
       const target = cleanArg(plain[0]);
       const fk = findFile(lvl, target);
       if (fk) {
-        out(fk.split("/").pop());
+        out(long ? longRow(lvl, fk.split("/").pop(), curFiles(lvl)[fk], false) : fk.split("/").pop());
         return;
       }
       dir = findDir(lvl, target);
@@ -579,15 +685,18 @@
       return;
     }
     if (long) {
-      out(items.map((e) => {
-        const v = e.dir ? null : curFiles(lvl)[e.key];
-        const mode = e.dir ? "drwxr-xr-x" : (typeof v === "object" && v.mode) || "-rw-r--r--";
-        const size = e.dir ? 0 : entryContent(v).length;
-        return `${mode}  ${String(size).padStart(4)}  ${e.name}${e.dir ? "/" : ""}`;
-      }).join("\n"));
+      out(items.map((e) => longRow(lvl, e.name, e.dir ? null : curFiles(lvl)[e.key], e.dir)).join("\n"));
       return;
     }
     out(items.map((e) => e.name + (e.dir ? "/" : "")).join(io && io.capture ? "\n" : "   "));
+  }
+
+  // Uma linha de ls -l: permissões, tamanho, nome (e destino, se for link)
+  function longRow(lvl, name, v, isDir) {
+    if (isDir) return `drwxr-xr-x  ${"0".padStart(7)}  ${name}/`;
+    if (isObj(v) && v.link) return `lrwxrwxrwx  ${String(v.link.length).padStart(7)}  ${name} -> ${v.link}`;
+    const mode = (isObj(v) && v.mode) || "-rw-r--r--";
+    return `${mode}  ${String(entrySize(v)).padStart(7)}  ${name}`;
   }
 
   function treeText(lvl) {
@@ -607,7 +716,10 @@
   // ---------- Rede simulada ----------
   const netHosts = (lvl) => (lvl.net && lvl.net.hosts) || [];
   const originIp = () => (run.session ? run.session.host.ip : "local");
-  const localIp = () => `10.${TIERS.indexOf(state.tier)}.0.${10 + getLevel().index}`;
+  const localIp = (lvl) => {
+    const l = lvl || getLevel();
+    return (l.net && l.net.local && l.net.local.ip) || `10.${TIERS.indexOf(l.tier)}.0.${10 + l.index}`;
+  };
 
   function resolveHost(lvl, name) {
     const n = String(name || "").toLowerCase().replace(/^[a-z]+:\/\//, "").replace(/[/:].*$/, "").replace(/^.*@/, "");
@@ -640,8 +752,20 @@
     out(lines.join("\n"));
   }
 
-  function cmdLookup(lvl, target) {
-    if (!target) { out("Uso: nslookup <nome>", "line-err"); return; }
+  // nslookup [-type=TXT] <nome|IP> | dig [TXT] <nome> | host [-t TXT] <nome>
+  function cmdLookup(lvl, cmd, args) {
+    let type = "A";
+    const rest = [];
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k];
+      const m = a.match(/^-(?:type|q|query|querytype)=(\w+)$/i);
+      if (m) type = m[1].toUpperCase();
+      else if (a === "-t" && args[k + 1]) type = args[++k].toUpperCase();
+      else if (/^(TXT|A|CNAME|MX)$/i.test(a) && cmd !== "nslookup") type = a.toUpperCase();
+      else if (!a.startsWith("-")) rest.push(a);
+    }
+    const target = rest[0];
+    if (!target) { out("Uso: nslookup [-type=TXT] <nome ou IP>   |   dig TXT <nome>", "line-err"); return; }
     const h = resolveHost(lvl, target);
     const lines = ["Servidor:  dns.cmdzero.local", "Address:   10.0.0.53", ""];
     if (!h) {
@@ -649,10 +773,53 @@
       out(lines.join("\n"), "line-warn");
       return;
     }
+    if (type === "TXT") {
+      const txt = h.txt || [];
+      if (!txt.length) lines.push(`*** Nenhum registro TXT para ${target}`);
+      else txt.forEach((t) => lines.push(`${hostLabel(h)}\ttext = "${t}"`));
+      out(lines.join("\n"));
+      return;
+    }
+    if (/^\d+\.\d+\.\d+\.\d+$/.test(target)) {
+      // DNS reverso: IP -> nome
+      lines.push(`${target.split(".").reverse().join(".")}.in-addr.arpa\tnome = ${hostLabel(h)}.`);
+      out(lines.join("\n"));
+      return;
+    }
     if (h.cname && h.cname.toLowerCase() === target.toLowerCase()) lines.push(`${h.cname}\tnome canônico = ${h.names[0]}.`);
     lines.push(`Nome:      ${h.names[0]}`, `Endereço:  ${h.ip}`);
     out(lines.join("\n"));
   }
+
+  // traceroute/tracert: cada salto até o destino; null = salto que não respondeu
+  function cmdTrace(lvl, target, win) {
+    if (!target) { out(`Uso: ${win ? "tracert" : "traceroute"} <host>`, "line-err"); return; }
+    const h = resolveHost(lvl, target);
+    if (!h) { out(`${win ? "tracert" : "traceroute"}: ${target}: nome desconhecido`, "line-err"); return; }
+    const gw = localIp(lvl).split(".").slice(0, 3).concat("1").join(".");
+    const hops = h.route || [{ name: "gateway.lan", ip: gw }, ...(isUp(h) ? [{ name: hostLabel(h), ip: h.ip }] : [null, null, null])];
+    const lines = [win ? `Rastreando a rota para ${hostLabel(h)} [${h.ip}] com no máximo 30 saltos:` : `traceroute to ${hostLabel(h)} (${h.ip}), 30 hops max`];
+    hops.forEach((hp, k) => {
+      const n = String(k + 1).padStart(2);
+      const ms = (x) => (1.5 + k * 6.3 + x * 0.7).toFixed(1);
+      if (!hp) lines.push(win ? `${n}     *        *        *     Esgotado o tempo limite do pedido.` : `${n}  * * *`);
+      else lines.push(win ? `${n}  ${Math.round(ms(0))} ms  ${Math.round(ms(1))} ms  ${Math.round(ms(2))} ms  ${hp.name} [${hp.ip}]` : `${n}  ${hp.name} (${hp.ip})  ${ms(0)} ms  ${ms(1)} ms  ${ms(2)} ms`);
+    });
+    if (!hops[hops.length - 1]) lines.push(win ? "Rastreamento interrompido: destino inacessível." : "(destino não alcançado)");
+    out(lines.join("\n"));
+  }
+
+  function cmdNetstat(lvl) {
+    const conns = (lvl.net && lvl.net.conns) || [
+      { proto: "tcp", local: "0.0.0.0:22", remote: "0.0.0.0:*", state: "LISTEN" },
+      { proto: "tcp", local: `${localIp(lvl)}:22`, remote: "10.0.0.5:51122", state: "ESTABLISHED" }
+    ];
+    out(["Proto  Endereço local           Endereço externo         Estado",
+      ...conns.map((c) => `${c.proto.padEnd(6)} ${c.local.padEnd(24)} ${c.remote.padEnd(24)} ${c.state}`)].join("\n"));
+  }
+
+  // MAC estável derivado do IP, para máquinas sem MAC definido
+  const macOf = (h) => h.mac || h.ip.split(".").map((n) => (Number(n) * 37 + 11) % 256).concat([0x5c, 0x1a]).map((n) => n.toString(16).padStart(2, "0")).join(":");
 
   function cmdNmap(lvl, target) {
     if (!target) { out("Uso: nmap <host>", "line-err"); return; }
@@ -675,7 +842,7 @@
     out(`Conectado a ${hostLabel(h)} (${h.ip}) porta ${port}.\n${p.banner || ""}\nConexão encerrada pelo servidor.`);
   }
 
-  function cmdCurl(lvl, url, isWget) {
+  function cmdCurl(lvl, url, isWget, headOnly, withHead) {
     if (!url) { out(`Uso: ${isWget ? "wget" : "curl"} http://<host>/<caminho>`, "line-err"); return; }
     const m = String(url).match(/^(?:https?:\/\/)?([^/:]+)(?::(\d+))?(\/.*)?$/i);
     if (!m) { out(`curl: (3) URL inválida: ${url}`, "line-err"); return; }
@@ -687,6 +854,12 @@
     const pages = h.http || {};
     const key = Object.keys(pages).find((k) => k.toLowerCase() === path.toLowerCase());
     const body = key ? pages[key] : "<html><h1>404 Not Found</h1></html>";
+    if (headOnly || withHead) {
+      const hk = h.headers && Object.keys(h.headers).find((k) => k.toLowerCase() === path.toLowerCase());
+      const hd = Object.assign({ Server: "nginx", "Content-Type": "text/html; charset=utf-8", "Content-Length": String(body.length) }, hk ? h.headers[hk] : {});
+      out([`HTTP/1.1 ${key ? "200 OK" : "404 Not Found"}`, ...Object.entries(hd).map(([k, v]) => `${k}: ${v}`)].join("\n"));
+      if (headOnly) return;
+    }
     if (isWget) out(`--> GET ${path} ... ${key ? "200 OK" : "404 Not Found"}`, "line-dim");
     out(body, key ? "line-out" : "line-warn");
   }
@@ -837,10 +1010,21 @@
       return;
     }
 
+    runStages(stages);
+    tutorialOnCommand(trimmed);
+  }
+
+  // Executa cmd1 | cmd2 | ... A saída do último vai para a tela, ou para o pipe de fora
+  // (quando um script ./x.sh roda dentro de outro pipe).
+  let scriptDepth = 0;
+  function runStages(stages) {
+    const outer = io;
     let stdin = null;
     for (let k = 0; k < stages.length; k++) {
       const last = k === stages.length - 1;
-      io = { stdin, capture: !last, buf: [], failed: false };
+      io = last && outer && outer.capture
+        ? { stdin, capture: true, buf: outer.buf, failed: false }
+        : { stdin, capture: !last, buf: [], failed: false };
       try {
         execOne(stages[k]);
       } catch (err) {
@@ -849,10 +1033,461 @@
       }
       const failed = io.failed;
       stdin = io.buf.join("\n");
-      io = null;
-      if (failed) break;
+      io = outer;
+      if (failed) {
+        if (outer) outer.failed = true;
+        break;
+      }
     }
-    tutorialOnCommand(trimmed);
+  }
+
+  // ./script.sh: precisa de permissão de execução; roda cada linha (menos comentários)
+  function runScript(lvl, path) {
+    const name = cleanArg(path);
+    const k = findFile(lvl, name);
+    if (!k) { out(`bash: ${path}: Arquivo ou diretório inexistente`, "line-err"); return; }
+    const v = curFiles(lvl)[k];
+    if (!((isObj(v) && v.mode) || "").includes("x")) {
+      out(`bash: ${path}: Permissão negada   (veja ${isWinStyle() ? "dir /q" : "ls -l"}: falta o x)`, "line-err");
+      return;
+    }
+    if (scriptDepth > 3) { out("bash: scripts demais aninhados", "line-err"); return; }
+    scriptDepth++;
+    try {
+      entryContent(v).split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#")).forEach((l) => {
+        const { stages, unclosed } = tokenize(l);
+        if (!unclosed && stages.every((s) => s.length)) runStages(stages);
+      });
+    } finally {
+      scriptDepth--;
+    }
+  }
+
+  // ---------- Ferramentas de texto avançadas ----------
+  const globRe = (pat, ci) => new RegExp("^" + String(pat).replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", ci ? "i" : "");
+
+  function expandSet(s) {
+    return String(s).replace(/(.)-(.)/g, (m, a, b) => {
+      let r = "";
+      for (let c = a.charCodeAt(0); c <= b.charCodeAt(0); c++) r += String.fromCharCode(c);
+      return r;
+    });
+  }
+
+  function cmdTr(lvl, args) {
+    const del = args[0] === "-d";
+    const sets = args.filter((a) => a !== "-d");
+    const usage = () => out("Uso: tr 'ABC' 'XYZ' (troca A→X, B→Y, C→Z) | tr -d 'abc' (apaga). Use depois de um | ou com um arquivo no fim.", "line-err");
+    if (!sets[0] || (!del && !sets[1])) { usage(); return; }
+    const s1 = expandSet(sets[0]);
+    const s2 = del ? "" : expandSet(sets[1]);
+    const src = sourceText(lvl, "tr", sets[del ? 1 : 2] || "");
+    if (src === null) return;
+    out(src.split("").map((c) => {
+      const k = s1.indexOf(c);
+      if (k < 0) return c;
+      return del ? "" : s2[Math.min(k, s2.length - 1)];
+    }).join(""));
+  }
+
+  function cmdSed(lvl, args) {
+    const quiet = args.includes("-n");
+    const rest = args.filter((a) => a !== "-n" && a !== "-e" && a !== "-E");
+    const expr = rest[0] || "";
+    const usage = () => out("Uso: sed 's/velho/novo/g' <arquivo> | sed -n '5p' <arquivo> | sed '3d' <arquivo>", "line-err");
+    if (!expr) { usage(); return; }
+    const src = sourceText(lvl, "sed", rest[1] || "");
+    if (src === null) return;
+    const lines = src.split("\n");
+    let m;
+    if ((m = expr.match(/^(\d+)(?:,(\d+))?([pd])$/))) {
+      const a = +m[1], b = +(m[2] || m[1]);
+      const inRange = (k) => k + 1 >= a && k + 1 <= b;
+      if (m[3] === "p") out(lines.flatMap((l, k) => (inRange(k) ? (quiet ? [l] : [l, l]) : quiet ? [] : [l])).join("\n"));
+      else out(lines.filter((_, k) => !inRange(k)).join("\n"));
+      return;
+    }
+    if (expr[0] === "s" && expr.length > 3) {
+      const parts = expr.slice(2).split(expr[1]);
+      if (parts.length !== 3) { usage(); return; }
+      const [pat, rep, fl] = parts;
+      let re;
+      try {
+        re = new RegExp(pat, (fl.includes("g") ? "g" : "") + (fl.includes("i") || fl.includes("I") ? "i" : ""));
+      } catch (e) {
+        out(`sed: expressão inválida: ${pat}`, "line-err");
+        return;
+      }
+      const repJs = rep.replace(/\$/g, "$$$$").replace(/\\(\d)/g, "$$$1").replace(/(^|[^\\])&/g, "$1$$&").replace(/\\&/g, "&");
+      const res = [];
+      lines.forEach((l) => {
+        const changed = l.replace(re, repJs);
+        if (!quiet) res.push(changed);
+        else if (fl.includes("p") && changed !== l) res.push(changed);
+      });
+      out(res.join("\n"));
+      return;
+    }
+    usage();
+  }
+
+  // awk (subconjunto): [padrão] { comandos } [END { comandos }]
+  // padrões: /regex/, $N ~ /regex/, $N == "x" (e != > < >= <=). comandos: print, x += expr, x++, x = expr
+  function cmdAwk(lvl, args) {
+    let fsep = null, prog = null, file = "";
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k];
+      if (a.startsWith("-F")) fsep = a.length > 2 ? a.slice(2) : args[++k];
+      else if (prog === null) prog = a;
+      else file = a;
+    }
+    const usage = () => out("Uso: awk '{print $2}' arq | awk -F, '{print $1}' arq | awk '$2==\"X\" {s+=$3} END {print s}' arq", "line-err");
+    if (!prog) { usage(); return; }
+    let parsed;
+    try {
+      parsed = parseAwk(prog);
+    } catch (e) {
+      usage();
+      return;
+    }
+    const src = sourceText(lvl, "awk", file);
+    if (src === null) return;
+    const vars = {};
+    const res = [];
+    let nr = 0;
+    try {
+      src.split("\n").forEach((line) => {
+        nr++;
+        const f = fsep ? line.split(fsep === " " ? /\s+/ : fsep) : line.trim().split(/\s+/);
+        const ctx = { f, line, NR: nr, NF: f.length };
+        if (parsed.cond && !awkCond(parsed.cond, ctx, vars)) return;
+        if (parsed.body) awkRun(parsed.body, ctx, vars, res);
+      });
+      if (parsed.end) awkRun(parsed.end, { f: [], line: "", NR: nr, NF: 0 }, vars, res);
+    } catch (e) {
+      usage();
+      return;
+    }
+    out(res.join("\n"));
+  }
+
+  function parseAwk(prog) {
+    const p = prog.trim();
+    const m = p.match(/^([\s\S]*?)\s*\{([^}]*)\}\s*(?:END\s*\{([^}]*)\})?\s*$/);
+    if (!m) {
+      if (!p) throw new Error("vazio");
+      return { cond: p, body: "print", end: null }; // só padrão: imprime as linhas que casam
+    }
+    const head = m[1].trim();
+    if (head === "END") return { cond: null, body: null, end: m[2] };
+    if (head === "BEGIN") throw new Error("BEGIN");
+    return { cond: head || null, body: m[2], end: m[3] || null };
+  }
+
+  function awkTerm(t, ctx, vars) {
+    t = t.trim();
+    let m;
+    if ((m = t.match(/^\$(\d+)$/))) return +m[1] === 0 ? ctx.line : ctx.f[+m[1] - 1] ?? "";
+    if (t === "$NF") return ctx.f[ctx.f.length - 1] ?? "";
+    if (t === "NR") return ctx.NR;
+    if (t === "NF") return ctx.NF;
+    if ((m = t.match(/^"(.*)"$/))) return m[1];
+    if (/^-?\d+(\.\d+)?$/.test(t)) return Number(t);
+    if (/^[a-zA-Z_]\w*$/.test(t)) return vars[t] ?? "";
+    if ((m = t.match(/^(.+?)\s*([+\-*/])\s*(.+)$/))) {
+      const a = Number(awkTerm(m[1], ctx, vars)) || 0, b = Number(awkTerm(m[3], ctx, vars)) || 0;
+      return m[2] === "+" ? a + b : m[2] === "-" ? a - b : m[2] === "*" ? a * b : b ? a / b : 0;
+    }
+    throw new Error(`termo: ${t}`);
+  }
+
+  function awkCond(c, ctx, vars) {
+    let m;
+    if ((m = c.match(/^(!?)\/(.*)\/$/))) return new RegExp(m[2]).test(ctx.line) !== (m[1] === "!");
+    if ((m = c.match(/^(.+?)\s*(!?~)\s*\/(.*)\/$/))) return new RegExp(m[3]).test(String(awkTerm(m[1], ctx, vars))) !== (m[2] === "!~");
+    if ((m = c.match(/^(.+?)\s*(==|!=|>=|<=|>|<)\s*(.+)$/))) {
+      let a = awkTerm(m[1], ctx, vars), b = awkTerm(m[3], ctx, vars);
+      if (a !== "" && b !== "" && !isNaN(a) && !isNaN(b)) { a = Number(a); b = Number(b); } else { a = String(a); b = String(b); }
+      return { "==": a === b, "!=": a !== b, ">=": a >= b, "<=": a <= b, ">": a > b, "<": a < b }[m[2]];
+    }
+    throw new Error(`padrão: ${c}`);
+  }
+
+  function awkRun(body, ctx, vars, res) {
+    body.split(";").map((x) => x.trim()).filter(Boolean).forEach((st) => {
+      let m;
+      if (st === "print") res.push(ctx.line);
+      else if ((m = st.match(/^print\s+(.+)$/))) res.push(m[1].split(",").map((x) => awkTerm(x, ctx, vars)).join(" "));
+      else if ((m = st.match(/^([a-zA-Z_]\w*)\s*([+\-*/]?=)\s*(.+)$/))) {
+        const v = awkTerm(m[3], ctx, vars);
+        const cur = Number(vars[m[1]]) || 0;
+        vars[m[1]] = m[2] === "=" ? v : m[2] === "+=" ? cur + (Number(v) || 0) : m[2] === "-=" ? cur - (Number(v) || 0) : m[2] === "*=" ? cur * (Number(v) || 0) : cur / (Number(v) || 1);
+      } else if ((m = st.match(/^([a-zA-Z_]\w*)(\+\+|--)$/))) vars[m[1]] = (Number(vars[m[1]]) || 0) + (m[2] === "++" ? 1 : -1);
+      else throw new Error(`comando: ${st}`);
+    });
+  }
+
+  // diff (formato normal do Unix) e fc (Windows)
+  function cmdDiff(lvl, cmd, plain) {
+    const [a, b] = plain.map(cleanArg);
+    if (!a || !b) { out(`Uso: ${cmd} <arquivo1> <arquivo2>`, "line-err"); return; }
+    const ta = readFile(lvl, a), tb = readFile(lvl, b);
+    if (ta === null) { fileNotFound(lvl, a); return; }
+    if (tb === null) { fileNotFound(lvl, b); return; }
+    const A = ta.split("\n"), B = tb.split("\n");
+    const n = A.length, m = B.length;
+    const L = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+    for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) L[i][j] = A[i] === B[j] ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+    const hunks = [];
+    let i = 0, j = 0, cur = null;
+    while (i < n || j < m) {
+      if (i < n && j < m && A[i] === B[j]) {
+        if (cur) { hunks.push(cur); cur = null; }
+        i++; j++;
+      } else {
+        if (!cur) cur = { i, j, del: [], add: [] };
+        if (j < m && (i >= n || L[i][j + 1] >= L[i + 1][j])) cur.add.push(B[j++]);
+        else cur.del.push(A[i++]);
+      }
+    }
+    if (cur) hunks.push(cur);
+    if (!hunks.length) { out(cmd === "fc" ? "FC: nenhuma diferença encontrada" : "(os arquivos são iguais)", "line-dim"); return; }
+    const lines = [];
+    if (cmd === "fc") {
+      lines.push(`Comparando os arquivos ${a} e ${b.toUpperCase()}`);
+      hunks.forEach((h) => lines.push(`***** ${a.toUpperCase()}`, ...h.del, `***** ${b.toUpperCase()}`, ...h.add, "*****"));
+    } else {
+      const r = (start, len) => (len <= 1 ? String(start + 1) : `${start + 1},${start + len}`);
+      hunks.forEach((h) => {
+        const type = h.del.length && h.add.length ? "c" : h.del.length ? "d" : "a";
+        const left = h.del.length ? r(h.i, h.del.length) : String(h.i);
+        const right = h.add.length ? r(h.j, h.add.length) : String(h.j);
+        lines.push(`${left}${type}${right}`, ...h.del.map((l) => "< " + l), ...(type === "c" ? ["---"] : []), ...h.add.map((l) => "> " + l));
+      });
+    }
+    out(lines.join("\n"));
+  }
+
+  // find do Unix: find [pasta] [-name|-iname padrão] [-type f|d]
+  const isUnixFind = (args) => !args.length || args.some((a) => /^-(i?name|type)$/.test(a)) || /^(\.|\.\/|~|\/)/.test(args[0]) && !/^\/[a-z]$/i.test(args[0]);
+  function cmdFindFiles(lvl, args) {
+    let start = ".", name = null, ci = false, type = null;
+    for (let k = 0; k < args.length; k++) {
+      const a = args[k];
+      if (a === "-name" || a === "-iname") { name = cleanArg(args[++k] || ""); ci = a === "-iname"; }
+      else if (a === "-type") type = args[++k];
+      else if (k === 0) start = a;
+    }
+    const dir = findDir(lvl, start);
+    if (dir === null) { out(`find: '${start}': Arquivo ou diretório inexistente`, "line-err"); return; }
+    const base = dir ? dir.toLowerCase() + "/" : "";
+    const re = name ? globRe(name, ci) : null;
+    const results = new Set();
+    fileKeys(lvl).filter((k) => k.toLowerCase().startsWith(base)).forEach((k) => {
+      const segs = k.slice(base.length).split("/");
+      for (let d = 1; d <= segs.length; d++) {
+        const isDir = d < segs.length;
+        if ((type === "f" && isDir) || (type === "d" && !isDir)) continue;
+        if (re && !re.test(segs[d - 1])) continue;
+        results.add(segs.slice(0, d).join("/"));
+      }
+    });
+    const prefix = /^\.\/?$/.test(start) ? "./" : start.replace(/\/$/, "") + "/";
+    if (!results.size) { out("(nada encontrado)", "line-dim"); return; }
+    out([...results].sort().map((p) => prefix + p).join("\n"));
+  }
+
+  // tar -tf (lista) / tar -xf (extrai) — aceita as letras juntas: -xvzf, xf...
+  function cmdTar(lvl, args) {
+    const letters = args.filter((a) => /^-?[ctxvzfj]+$/i.test(a)).join("").replace(/-/g, "");
+    const file = cleanArg(args.find((a) => /\.(tar|tgz|tar\.gz)$/i.test(a)) || "");
+    if (!file || !/[tx]/.test(letters)) { out("Uso: tar -tf arquivo.tar.gz (lista) | tar -xf arquivo.tar.gz (extrai)", "line-err"); return; }
+    const v = entryOf(lvl, file);
+    if (!v) { fileNotFound(lvl, file); return; }
+    if (!isObj(v) || !v.tar) { out(`tar: ${file}: não parece um arquivo tar`, "line-err"); return; }
+    const names = Object.keys(v.tar);
+    if (letters.includes("t")) { out(names.join("\n")); return; }
+    const files = curFiles(lvl);
+    const pre = run.cwd ? run.cwd + "/" : "";
+    names.forEach((n) => (files[pre + n] = v.tar[n]));
+    if (letters.includes("v")) out(names.join("\n"));
+    else out(`(${names.length} arquivos extraídos)`, "line-dim");
+    refreshPromptAndChips();
+  }
+
+  function cmdUnzip(lvl, args) {
+    let pass = null, file = "";
+    for (let k = 0; k < args.length; k++) {
+      if (args[k] === "-P" || args[k] === "-p") pass = args[++k] ?? "";
+      else if (!args[k].startsWith("-")) file = cleanArg(args[k]);
+    }
+    if (!file) { out("Uso: unzip arquivo.zip | unzip -P <senha> arquivo.zip", "line-err"); return; }
+    const v = entryOf(lvl, file);
+    if (!v) { fileNotFound(lvl, file); return; }
+    if (!isObj(v) || !v.zip) { out(`unzip: ${file} não é um arquivo zip`, "line-err"); return; }
+    const z = v.zip;
+    const names = Object.keys(z.files);
+    if (z.pass && pass === null) { out(`Archive:  ${file}\n[${file}] ${names[0]} password: (protegido; use unzip -P <senha> ${file})`, "line-warn"); return; }
+    if (z.pass && pass !== z.pass) { out(`Archive:  ${file}\n   skipping: ${names[0]}  incorrect password`, "line-err"); return; }
+    const files = curFiles(lvl);
+    const pre = run.cwd ? run.cwd + "/" : "";
+    names.forEach((n) => (files[pre + n] = z.files[n]));
+    out([`Archive:  ${file}`, ...names.map((n) => `  inflating: ${n}`)].join("\n"));
+    refreshPromptAndChips();
+  }
+
+  function cmdChmod(lvl, args) {
+    const [mode, target] = args;
+    if (!mode || !target) { out("Uso: chmod +x <arquivo>   (ou chmod 755 <arquivo>)", "line-err"); return; }
+    const k = findFile(lvl, cleanArg(target));
+    if (!k) { fileNotFound(lvl, cleanArg(target)); return; }
+    const files = curFiles(lvl);
+    const v = isObj(files[k]) ? files[k] : { content: files[k] };
+    let cur = (v.mode || "-rw-r--r--").split("");
+    if (/^[0-7]{3}$/.test(mode)) {
+      cur = ["-", ...mode.split("").flatMap((d) => [d & 4 ? "r" : "-", d & 2 ? "w" : "-", d & 1 ? "x" : "-"])];
+    } else if (/^[ugoa]*[+-][rwx]+$/.test(mode)) {
+      const add = mode.includes("+");
+      const who = (mode.match(/^[ugoa]*/)[0] || "a").replace("a", "ugo");
+      const perms = mode.split(/[+-]/)[1];
+      [..."ugo"].forEach((w, wi) => {
+        if (!who.includes(w)) return;
+        [..."rwx"].forEach((p, pi) => { if (perms.includes(p)) cur[1 + wi * 3 + pi] = add ? p : "-"; });
+      });
+    } else { out(`chmod: modo inválido: '${mode}'`, "line-err"); return; }
+    files[k] = { ...v, mode: cur.join("") };
+  }
+
+  // ---------- Processos ----------
+  function cmdPs(lvl, cmd, args) {
+    const procs = curProcs(lvl).slice().sort((a, b) => a.pid - b.pid);
+    const all = args.join(" ");
+    if (cmd === "tasklist") {
+      out(["Nome da imagem               PID    PPID   CPU%  Usuário", "========================= ====== ====== ===== ========",
+        ...procs.map((p) => `${p.cmd.split(" ")[0].split("/").pop().padEnd(25)} ${String(p.pid).padStart(6)} ${String(p.ppid).padStart(6)} ${p.cpu.toFixed(1).padStart(5)} ${p.user}`)].join("\n"));
+      return;
+    }
+    if (/(^|\s)-\w*f/.test(all)) {
+      out(["UID        PID   PPID  C CMD", ...procs.map((p) => `${p.user.padEnd(8)} ${String(p.pid).padStart(5)} ${String(p.ppid).padStart(6)}  ${Math.round(p.cpu)} ${p.cmd}`)].join("\n"));
+      return;
+    }
+    out(["USER       PID %CPU COMMAND", ...procs.map((p) => `${p.user.padEnd(8)} ${String(p.pid).padStart(5)} ${p.cpu.toFixed(1).padStart(4)} ${p.cmd}`)].join("\n"));
+  }
+
+  function cmdKill(lvl, cmd, args) {
+    let pid;
+    if (cmd === "taskkill") {
+      const k = args.findIndex((a) => /^\/pid$/i.test(a));
+      pid = parseInt(args[k + 1], 10);
+    } else pid = parseInt(args.filter((a) => !/^-/.test(a))[0], 10);
+    if (isNaN(pid)) { out(cmd === "taskkill" ? "Uso: taskkill /PID <número> [/F]" : "Uso: kill <PID>   (veja o PID com ps aux)", "line-err"); return; }
+    const procs = curProcs(lvl);
+    const p = procs.find((x) => x.pid === pid);
+    if (!p) { out(cmd === "taskkill" ? `ERRO: o processo "${pid}" não foi encontrado.` : `kill: (${pid}) - Processo inexistente`, "line-err"); return; }
+    if (p.pid === 1) { out(`${cmd}: (1) - Operação não permitida`, "line-err"); return; }
+    procs.splice(procs.indexOf(p), 1);
+    if (cmd === "taskkill") out(`ÊXITO: o processo com PID ${pid} foi finalizado.`, "line-ok");
+    // o pai recria o filho com outro PID
+    if (p.respawn && procs.some((x) => x.pid === p.ppid)) procs.push({ ...p, pid: p.pid + 17 + procs.length * 3 });
+    if (p.onKill) {
+      if (p.onKill.children) {
+        const dead = new Set([p.pid]);
+        let changed = true;
+        while (changed) {
+          changed = false;
+          procs.slice().forEach((x) => { if (dead.has(x.ppid) && !dead.has(x.pid)) { dead.add(x.pid); procs.splice(procs.indexOf(x), 1); changed = true; } });
+        }
+      }
+      const files = curFiles(lvl);
+      Object.entries(p.onKill.files || {}).forEach(([k, v]) => (files[k] = v));
+      out(`[sistema] ${p.onKill.msg}`, "line-ok");
+      refreshPromptAndChips();
+    }
+  }
+
+  // ---------- Análise de arquivos ----------
+  function fileTypeOf(lvl, name) {
+    const v = entryOf(lvl, name);
+    if (!v) return findDir(lvl, name) !== null ? "directory" : null;
+    if (isObj(v) && v.link) return `symbolic link to ${v.link}`;
+    if (isObj(v) && v.tar) return "gzip compressed data, from Unix";
+    if (isObj(v) && v.zip) return "Zip archive data, at least v2.0 to extract, encrypted";
+    const c = String(entryContent(v));
+    if (c.startsWith("ÿØÿ")) return "JPEG image data, JFIF standard 1.01";
+    if (c.startsWith("#!")) return "POSIX shell script, ASCII text executable";
+    const odd = [...c].filter((ch) => ch.charCodeAt(0) > 126 || (ch.charCodeAt(0) < 32 && ch !== "\n" && ch !== "\t")).length;
+    if (odd > c.length * 0.2 || (isObj(v) && v.size)) return "data";
+    return c.length ? "ASCII text" : "empty";
+  }
+
+  function cmdDu(lvl, flags, plain) {
+    const human = flags.some((f) => /^-[a-z]*h/.test(f));
+    const summary = flags.some((f) => /^-[a-z]*s/.test(f));
+    const kb = (bytes) => Math.max(1, Math.ceil(bytes / 1024));
+    const fmt = (k) => (human ? (k >= 1024 ? (k / 1024).toFixed(1) + "M" : k + "K") : String(k));
+    const files = curFiles(lvl);
+    const sizeOfDir = (dir) => {
+      const base = dir ? dir.toLowerCase() + "/" : "";
+      return fileKeys(lvl).filter((k) => k.toLowerCase().startsWith(base)).reduce((a, k) => a + kb(entrySize(files[k])), 0);
+    };
+    let targets = plain.length ? expandAll(lvl, plain) : null;
+    if (!targets) {
+      const subdirs = dirEntries(lvl, run.cwd).filter((e) => e.dir).map((e) => e.name);
+      targets = summary ? ["."] : [...subdirs, "."];
+    }
+    const rows = [];
+    for (const t of targets) {
+      const fk = findFile(lvl, t);
+      if (fk) { rows.push(`${fmt(kb(entrySize(files[fk])))}\t${t}`); continue; }
+      const d = findDir(lvl, t);
+      if (d === null) { out(`du: não foi possível acessar '${t}': Arquivo ou diretório inexistente`, "line-err"); continue; }
+      rows.push(`${fmt(sizeOfDir(d))}\t${t}`);
+    }
+    if (rows.length) out(rows.join("\n"));
+  }
+
+  function cmdWhich(lvl, cmd, plain, flags) {
+    const name = cleanArg(plain[0] || "");
+    if (!name) { out(`Uso: ${cmd} <comando>`, "line-err"); return; }
+    const env = curEnv(lvl);
+    const path = env.PATH || "/usr/local/bin:/usr/bin:/bin";
+    const hits = [];
+    path.split(/[:;]/).filter(Boolean).forEach((d) => {
+      const full = `${d.replace(/\/$/, "")}/${name}`;
+      if (/^(\/home\/|~)/.test(d)) {
+        const v = entryOf(lvl, full);
+        if (v && ((isObj(v) && v.mode) || "").includes("x")) hits.push(full);
+      } else if (d === "/usr/bin" && getAllowedCommands().includes(name)) hits.push(full);
+    });
+    if (!hits.length) { out(`${cmd}: nenhum '${name}' em (${path})`, "line-warn"); return; }
+    out((cmd === "where" || flags.includes("-a") ? hits : hits.slice(0, 1)).join("\n"));
+  }
+
+  // date: data fixa do jogo; -d @N converte tempo Unix; -d "AAAA-MM-DD HH:MM:SS" +%s faz o contrário (UTC)
+  function cmdDate(args) {
+    let ts = Date.UTC(2026, 10, 30, 12, 0, 0) / 1000;
+    const k = args.findIndex((a) => a === "-d" || a === "--date");
+    const val = k >= 0 ? args[k + 1] : (args.find((a) => a.startsWith("--date=")) || "").slice(7);
+    if (val) {
+      if (val.startsWith("@")) ts = Number(val.slice(1));
+      else {
+        const m = val.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+        ts = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) / 1000 : NaN;
+      }
+      if (!isFinite(ts)) { out(`date: data inválida '${val}'   (ex: date -d @1764471462 ou date -d "2026-11-30 03:17:42" +%s)`, "line-err"); return; }
+    }
+    if (args.includes("+%s")) out(String(ts));
+    else out(new Date(ts * 1000).toUTCString().replace("GMT", "UTC"));
+  }
+
+  // Manual: verbetes da fase atual (help) ou de um comando (man <cmd>)
+  const phaseManual = (lvl) => (lvl.learn || []).map((c) => LV.MANUAL[c]).filter(Boolean);
+  function cmdMan(word) {
+    const w = String(word || "").toLowerCase();
+    if (!w) { out("Uso: man <comando>   (ex: man grep). 'help' mostra o manual da fase atual.", "line-err"); return; }
+    const re = new RegExp(`(^|[^a-z])${w.replace(/[^a-z0-9-]/g, "")}([^a-z]|$)`, "i");
+    const hits = Object.values(LV.MANUAL).filter((t) => re.test(t));
+    out(hits.length ? hits.join("\n") : `Sem manual para '${word}'. Digite help para ver todos os comandos.`, hits.length ? "line-out" : "line-warn");
   }
 
   function execOne(tokens) {
@@ -946,6 +1581,11 @@
       return;
     }
 
+    if (/^\.{1,2}[\\/]./.test(tokens[0])) {
+      runScript(lvl, tokens[0]);
+      return;
+    }
+
     const allowed = getAllowedCommands();
     if (!allowed.includes(cmd)) {
       const eq = CMD_EQUIV[cmd];
@@ -991,7 +1631,7 @@
           return;
         }
         const parts = [];
-        for (const f of plain) {
+        for (const f of expandAll(lvl, plain)) {
           const name = cleanArg(f);
           const content = readFile(lvl, name);
           if (content === null) {
@@ -1016,26 +1656,41 @@
       case "findstr":
       case "grep":
       case "find": {
+        if (cmd === "find" && isUnixFind(args)) { cmdFindFiles(lvl, args); return; }
         if (!plain.length) {
           out(`Uso: ${cmd === "find" ? "find /c" : cmd} <termo> [arquivo]`, "line-err");
           return;
         }
-        const term = cleanArg(plain[0]).toLowerCase();
+        // Como no terminal de verdade: diferencia maiúsculas, a não ser com -i (/i no Windows)
+        const opt = (letter, win) => flags.some((f) => (/^-[a-z]+$/.test(f) && f.includes(letter)) || f === win);
+        const ci = opt("i", "/i");
+        const useRe = opt("e", "/r");
+        const term = cleanArg(plain[0]);
         const fname = plain.length > 1 ? plain[plain.length - 1] : "";
         const content = sourceText(lvl, cmd, fname);
         if (content === null) return;
-        const invert = flags.includes("-v") || flags.includes("/v");
-        const number = flags.includes("-n") || flags.includes("/n");
+        const invert = opt("v", "/v");
+        const number = opt("n", "/n");
+        let test;
+        if (useRe) {
+          let re;
+          // findstr /r é limitado como no Windows: sem {n}, + ou ? (chaves viram texto)
+          const src = cmd === "grep" ? term : term.replace(/[{}+?|()]/g, "\\$&");
+          try { re = new RegExp(src, ci ? "i" : ""); } catch (e) { out(`${cmd}: expressão regular inválida: ${term}`, "line-err"); return; }
+          test = (ln) => re.test(ln);
+        } else if (term === "" && cmd === "find") test = () => !invert; // find /v "" conta todas as linhas
+        else test = ci ? (ln) => ln.toLowerCase().includes(term.toLowerCase()) : (ln) => ln.includes(term);
         const all = content.split("\n");
         const hits = [];
-        all.forEach((ln, k) => { if (ln.toLowerCase().includes(term) !== invert) hits.push(number ? `${k + 1}:${ln}` : ln); });
-        const count = cmd === "find" ? flags.includes("/c") : flags.some((f) => f === "-c" || f === "--count");
+        all.forEach((ln, k) => { if (test(ln) !== invert) hits.push(number ? `${k + 1}:${ln}` : ln); });
+        const count = cmd === "find" ? flags.includes("/c") : opt("c", "--count");
         if (count) {
           out(cmd === "find" ? `---------- ${(fname || "ENTRADA").toUpperCase()}: ${hits.length}` : String(hits.length), "line-ok");
           return;
         }
         if (!hits.length) {
-          out("(nenhuma linha encontrada)", "line-dim");
+          const caseMiss = !ci && !useRe && term && all.some((ln) => ln.toLowerCase().includes(term.toLowerCase()) !== invert);
+          out(caseMiss ? `(nenhuma linha encontrada — ${cmd} diferencia MAIÚSCULAS de minúsculas; tente ${cmd === "grep" ? "-i" : "/i"})` : "(nenhuma linha encontrada)", "line-dim");
           return;
         }
         out(hits.join("\n"), "line-ok");
@@ -1089,7 +1744,8 @@
           if (lastRow && lastRow.line === ln) lastRow.n++;
           else res.push({ line: ln, n: 1 });
         });
-        out(flags.includes("-c") ? res.map((r) => `${String(r.n).padStart(7)} ${r.line}`).join("\n") : res.map((r) => r.line).join("\n"));
+        const rows = flags.includes("-u") ? res.filter((r) => r.n === 1) : flags.includes("-d") ? res.filter((r) => r.n > 1) : res;
+        out(flags.includes("-c") ? rows.map((r) => `${String(r.n).padStart(7)} ${r.line}`).join("\n") : rows.map((r) => r.line).join("\n"));
         return;
       }
 
@@ -1134,6 +1790,12 @@
       }
 
       case "caesar": {
+        if (args[0] === "-a" || args[0] === "--todos" || args[0] === "--all") {
+          const src = textOrFile(lvl, args.slice(1).join(" "));
+          if (!src) { out("Uso: caesar -a <texto ou arquivo>", "line-err"); return; }
+          out(Array.from({ length: 25 }, (_, n) => `${String(n + 1).padStart(2)}: ${LV.caesarStr(src, -(n + 1))}`).join("\n"));
+          return;
+        }
         const k = parseInt(args[0], 10);
         const src = textOrFile(lvl, args.slice(1).join(" "));
         if (isNaN(k) || !src) {
@@ -1195,7 +1857,7 @@
       case "ifconfig":
       case "ip":
       case "ipconfig": {
-        const ip = run.session ? run.session.host.ip : localIp();
+        const ip = run.session ? run.session.host.ip : localIp(lvl);
         const gw = ip.split(".").slice(0, 3).concat("1").join(".");
         out(cmd === "ipconfig"
           ? `Adaptador Ethernet:\n   Endereço IPv4. . . . . . . : ${ip}\n   Máscara de Sub-rede. . . . : 255.0.0.0\n   Gateway Padrão . . . . . . : ${gw}`
@@ -1209,7 +1871,7 @@
 
       case "arp": {
         const seen = netHosts(lvl).filter((h) => isReachable(h) && !(run.session && run.session.host === h));
-        out(seen.length ? seen.map((h) => `${hostLabel(h)} (${h.ip}) em eth0`).join("\n") : "(nenhuma máquina encontrada nesta rede)", seen.length ? "line-out" : "line-dim");
+        out(seen.length ? seen.map((h) => (isWinStyle() && !run.session ? `  ${h.ip.padEnd(16)} ${macOf(h).replace(/:/g, "-")}   dinâmico   (${hostLabel(h)})` : `${hostLabel(h)} (${h.ip}) em ${macOf(h)} [ether] em eth0`)).join("\n") : "(nenhuma máquina encontrada nesta rede)", seen.length ? "line-out" : "line-dim");
         return;
       }
 
@@ -1220,7 +1882,7 @@
       case "nslookup":
       case "host":
       case "dig":
-        cmdLookup(lvl, plain[0]);
+        cmdLookup(lvl, cmd, args);
         return;
 
       case "nmap":
@@ -1234,7 +1896,7 @@
 
       case "curl":
       case "wget":
-        cmdCurl(lvl, plain[0], cmd === "wget");
+        cmdCurl(lvl, plain[0], cmd === "wget", args.includes("-I") || args.includes("--head"), args.includes("-i"));
         return;
 
       case "ssh":
@@ -1251,6 +1913,87 @@
         run.session = null;
         run.cwd = run.localCwd;
         break;
+
+      case "echo": {
+        const env = curEnv(lvl);
+        out(args.join(" ").replace(/\$(\w+)|%(\w+)%/g, (m, a, b) => env[a || b] ?? (a ? "" : m)));
+        return;
+      }
+      case "tr": cmdTr(lvl, args); return;
+      case "sed": cmdSed(lvl, args); return;
+      case "awk": cmdAwk(lvl, args); return;
+      case "diff":
+      case "fc":
+        cmdDiff(lvl, cmd, plain);
+        return;
+      case "readlink": {
+        const v = entryOf(lvl, arg1);
+        if (!v) { fileNotFound(lvl, arg1); return; }
+        if (isObj(v) && v.link) out(v.link);
+        else out(`readlink: '${arg1}' não é um link`, "line-warn");
+        return;
+      }
+      case "tar": cmdTar(lvl, args); return;
+      case "unzip": cmdUnzip(lvl, args); return;
+      case "traceroute":
+      case "tracert":
+        cmdTrace(lvl, plain[0], cmd === "tracert");
+        return;
+      case "netstat":
+      case "ss":
+        cmdNetstat(lvl);
+        return;
+      case "ps":
+      case "tasklist":
+        cmdPs(lvl, cmd, args);
+        return;
+      case "kill":
+      case "taskkill":
+        cmdKill(lvl, cmd, args);
+        return;
+      case "chmod": cmdChmod(lvl, args); return;
+      case "file": {
+        if (!plain.length) { out("Uso: file <arquivo>   (ou file *)", "line-err"); return; }
+        out(expandAll(lvl, plain).map((n) => `${n}: ${fileTypeOf(lvl, n) || "não encontrado"}`).join("\n"));
+        return;
+      }
+      case "strings": {
+        const c = sourceText(lvl, cmd, plain[0] || "");
+        if (c === null) return;
+        out((c.match(/[\x20-\x7e]{4,}/g) || []).join("\n") || "(nenhum texto legível)");
+        return;
+      }
+      case "md5sum": {
+        if (!plain.length) { out("Uso: md5sum <arquivos>   (ex: md5sum *.conf)", "line-err"); return; }
+        const rows = [];
+        for (const n of expandAll(lvl, plain)) {
+          const c = readFile(lvl, n);
+          if (c === null) { fileNotFound(lvl, n); return; }
+          rows.push(`${LV.md5(c)}  ${n}`);
+        }
+        out(rows.join("\n"));
+        return;
+      }
+      case "certutil": {
+        const k = args.findIndex((a) => /^-hashfile$/i.test(a));
+        const n = cleanArg(args[k + 1] || "");
+        if (k < 0 || !n) { out("Uso: certutil -hashfile <arquivo> MD5", "line-err"); return; }
+        const c = readFile(lvl, n);
+        if (c === null) { fileNotFound(lvl, n); return; }
+        out(`Hash MD5 de ${n}:\n${LV.md5(c)}\nCertUtil: -hashfile comando concluído com êxito.`);
+        return;
+      }
+      case "du": cmdDu(lvl, flags, plain); return;
+      case "which":
+      case "where":
+        cmdWhich(lvl, cmd, plain, flags);
+        return;
+      case "crontab":
+        if (!flags.includes("-l")) { out("Uso: crontab -l   (lista as tarefas agendadas)", "line-err"); return; }
+        out(lvl.cron && !run.session ? lvl.cron : "no crontab for " + (run.session ? run.session.user : "op"), lvl.cron && !run.session ? "line-out" : "line-dim");
+        return;
+      case "date": cmdDate(args); return;
+      case "man": cmdMan(arg1); return;
 
       case "uname":
         out(run.session ? "Linux 6.8.0-cmdzero x86_64" : "CMD-ZERO-BSD 14.2-RELEASE amd64");
@@ -1348,17 +2091,17 @@
 
     // Próxima fase: a primeira não resolvida depois desta (ou a seguinte)
     const nextOpen = LEVELS[lvl.tier].find((l) => l.index > lvl.index && !state.solved[l.id]);
-    if (lvl.index < 30) state.currentByTier[lvl.tier] = nextOpen ? nextOpen.index : lvl.index + 1;
+    if (lvl.index < PER) state.currentByTier[lvl.tier] = nextOpen ? nextOpen.index : lvl.index + 1;
     saveState();
     renderUI();
 
     if (tierDoneNow) {
       setTimeout(() => openTierModal(lvl.tier), 900);
-    } else if (lvl.index < 30) {
+    } else if (lvl.index < PER) {
       setTimeout(() => { renderUI(); renderBoot(); }, 1300);
     } else {
       const missing = LEVELS[lvl.tier].filter((l) => !state.solved[l.id]).map((l) => l.index);
-      if (missing.length) appendLine(`Fase 30 concluída! Ainda faltam neste nível: ${missing.join(", ")}.`, "line-warn");
+      if (missing.length) appendLine(`Fase ${PER} concluída! Ainda faltam neste nível: ${missing.join(", ")}.`, "line-warn");
     }
   }
 
@@ -1611,7 +2354,7 @@
     const next = TIERS[TIERS.indexOf(tier) + 1];
     $("tierTitle").textContent = `Nível ${TIER_LABELS[tier]} concluído!`;
     $("tierStory").textContent = STORY[tier].outro;
-    const cells = [[`★ ${stars}/90`, "estrelas"], [`${perfect}/30`, "fases perfeitas"], [`${noHint}/30`, "sem dicas"], [`◎ ${state.coins}`, "moedas"]];
+    const cells = [[`★ ${stars}/${PER * 3}`, "estrelas"], [`${perfect}/${PER}`, "fases perfeitas"], [`${noHint}/${PER}`, "sem dicas"], [`◎ ${state.coins}`, "moedas"]];
     $("tierSummary").replaceChildren(...cells.map(([v, l]) => {
       const d = document.createElement("div");
       const b = document.createElement("b");
@@ -1636,7 +2379,7 @@
 
   async function shareResult(tier, stars) {
     const url = /^https?:/.test(location.protocol) ? location.origin + location.pathname : "";
-    const text = `Concluí o nível ${TIER_LABELS[tier]} do CMD-ZERO com ★${stars}/90!${url ? " Jogue também: " + url : ""}`;
+    const text = `Concluí o nível ${TIER_LABELS[tier]} do CMD-ZERO com ★${stars}/${PER * 3}!${url ? " Jogue também: " + url : ""}`;
     try {
       if (navigator.share) {
         await navigator.share({ title: "CMD-ZERO", text });

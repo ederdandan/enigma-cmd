@@ -1,16 +1,20 @@
 # CMD-ZERO — Enigmas no Terminal
 
-Jogo de enigmas num terminal simulado. São 120 fases em 4 níveis (Fácil, Médio, Difícil e Mago) e 38 tipos de enigma. Cada fase ensina comandos de Windows, Linux e macOS.
+Jogo de enigmas num terminal simulado. São 60 fases em 4 níveis (Fácil, Médio, Difícil e Mago), e nenhuma repete a lógica de outra: cada fase ensina pelo menos um comando ou conceito novo de Windows, Linux ou macOS.
 
 **Jogar:** https://ederdandan.github.io/enigma-cmd/
 
 ## Como funciona
 
-- Cada fase esconde a resposta em arquivos, pastas, variáveis de ambiente e textos cifrados (ROT13, César, Base64, hexadecimal, Morse, XOR).
-- Rede simulada (tudo offline, nada sai do navegador): `ping`, `nslookup`, `nmap`, `nc`/`telnet`, `curl`/`wget`, `ssh usuario@host` com senha e sessão remota, e pivô entre servidores.
-- Ferramentas de texto com pipes: `grep -v -n -c`, `head`, `tail`, `wc`, `sort`, `uniq -c`, `cut`. Exemplo: `grep FALHA auth.log | cut -d' ' -f7 | sort | uniq -c | sort -nr`.
-- A dificuldade sobe dentro de cada nível e de um nível para o outro. As fases finais escondem os arquivos em pastas, pastas ocultas ou pastas ocultas uma dentro da outra.
-- A fase 1 é um tutorial guiado. Não precisa saber programar: os botões acima da barra executam os comandos.
+- **Uma ideia nova por fase.** 63 conceitos ao longo do jogo:
+  - arquivos ocultos, aspas, coringas `*`, links, `find`, `tar`, `unzip`, `chmod`, `file`, `strings`, `md5sum`, `du`
+  - texto: `grep -i -v -c -E`, `tail`, `wc`, `sort -n`, `uniq -u`, `cut`, `tr`, `sed`, `awk`, `diff`/`fc`
+  - sistema: `ps`/`tasklist`, `kill`/`taskkill`, processo pai (PPID), `crontab`, `PATH` e `which`, tempo Unix com `date`
+  - rede simulada: `ping` e TTL, `nslookup` (apelido, DNS reverso, registro TXT), `traceroute`, `netstat`, `arp` (MAC clonado), `nmap`, `nc`, `curl` (`robots.txt`, `-I`), `ssh` e pivô entre servidores
+  - cifras: ROT13, Morse, bases numéricas, César por força bruta, XOR com texto conhecido
+- **`help` mostra o manual da fase.** O topo explica o comando novo (sintaxe e exemplo genérico, sem a resposta). `man <comando>` mostra o manual de qualquer comando.
+- **Curva de dificuldade.** O Fácil usa um conceito por vez. O Médio combina o novo com um que já apareceu. Difícil e Mago encadeiam vários, até a fase final, que junta tudo.
+- A fase 1 é um tutorial guiado. Os botões acima da barra executam os comandos.
 - Cada jogador recebe uma semente própria, então as respostas mudam de pessoa para pessoa.
 - Estrelas, moedas, dicas, conquistas e uma história em 4 capítulos.
 - Funciona offline e pode ser instalado como app (PWA).
@@ -21,10 +25,10 @@ Jogo de enigmas num terminal simulado. São 120 fases em 4 níveis (Fácil, Méd
 ```
 index.html              página
 css/style.css           estilos e temas
-js/levels.js            geração das 120 fases
+js/levels.js            as 60 fases e o manual de cada conceito
 js/story.js             narrativa
 js/audio.js             sons (Web Audio)
-js/app.js               terminal, interface e progresso
+js/app.js               terminal simulado, interface e progresso
 sw.js                   cache offline
 manifest.webmanifest    app instalável
 icons/                  ícones
@@ -41,12 +45,17 @@ Abra http://localhost:8765/. O `index.html` também abre direto do arquivo, mas 
 
 ## Testes
 
-- `npm test`: valida as fases em 2000 sementes (respostas únicas, tipos sem repetição, dicas que não entregam a resposta, curva de dificuldade subindo).
-- `tests/e2e.html` (servido por http): joga as 120 fases usando só o que o terminal mostra.
-- `tests/perf.html` (servido por http): mede a performance.
+- `npm test` valida as fases em 2000 sementes. Falha se:
+  - algum tipo de fase se repetir;
+  - alguma fase não ensinar um conceito inédito;
+  - algum conceito ficar sem manual;
+  - houver resposta repetida ou dica que entregue a resposta;
+  - a curva de dificuldade não subir.
+- `tests/e2e.html` (servido por http) joga as 60 fases usando só o que o terminal mostra. Com `?alt`, joga trocando os modos Windows e Linux.
+- `tests/perf.html` (servido por http) mede a performance.
 
 ## Publicar uma versão nova
 
-Mude `CACHE` em `sw.js` (ex: `cmd-zero-v5`) para os jogadores receberem a atualização. Se os enigmas mudarem, aumente `LEVELS_VERSION` em `js/app.js`: isso zera o progresso e mantém o perfil.
+Mude `CACHE` em `sw.js` (ex: `cmd-zero-v8`) para os jogadores receberem a atualização. Se os enigmas mudarem, aumente `LEVELS_VERSION` em `js/app.js`: isso zera o progresso e mantém o perfil.
 
 Modo dev: adicione `?dev=1` à URL e segure o logo para ver a resposta da fase.

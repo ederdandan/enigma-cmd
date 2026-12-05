@@ -9,7 +9,7 @@
 <iframe id="game"></iframe>
 <h3>CMD-ZERO — teste ponta a ponta</h3>
 <p>Sirva a pasta por http (ex: <code>python -m http.server</code>) e abra <code>/tests/e2e.html</code>.
-Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquistas, tocar-para-inserir e mede a performance.</p>
+Joga as 60 fases usando só o que o terminal mostra, testa o tutorial, conquistas, tocar-para-inserir e mede a performance.</p>
 <pre id="RESULT">rodando...</pre>
 <script>
 (async function () {
@@ -80,8 +80,9 @@ Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquist
   check(inserted === firstVal, `tocar-para-inserir: inseriu '${inserted}', esperado '${firstVal}'`);
   D.getElementById("cmdInput").value = "";
 
-  // ---------- 3. Resolver as 120 fases só com o que o terminal mostra ----------
-  const MODES = { facil: "all", medio: "win", dificil: "win", mago: "linux" };
+  // ---------- 3. Resolver as 60 fases só com o que o terminal mostra ----------
+  // ?alt troca os modos, para cada fase ser resolvida também com a outra família de comandos
+  const MODES = /alt/.test(location.search) ? { facil: "win", medio: "linux", dificil: "linux", mago: "win" } : { facil: "all", medio: "win", dificil: "win", mago: "linux" };
   const upper = (t) => String(t).trim().toUpperCase();
   // Entra numa sessão ssh: comando + senha
   const sshLogin = (user, host, pass) => {
@@ -89,54 +90,146 @@ Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquist
     out(pass);
     check(D.getElementById("promptPrefix").textContent.startsWith(user + "@"), `ssh: não entrou em ${host} como ${user}`);
   };
+  const lastWord = (t) => String(t).trim().split(/\s+/).pop();
   const solvers = {
+    // ---------- FÁCIL ----------
     envSum: (C) => { const e = out(C.env); return `${after(out(`${C.read} nota.txt`).split("\n")[0]).replace("PREFIXO=", "")}-${calc(`${envOf(e, "VALOR_1")}+${envOf(e, "VALOR_2")}`)}`; },
-    rev: () => `REV-${out("rev inverso.txt")}`,
     rot13: () => `DEC-${out("rot13 cifra.txt")}`,
+    hiddenFile: (C) => { check(out(C.la).includes(".segredo.txt"), "hiddenFile: oculto não aparece"); const [a, b] = nums(out(`${C.read} .segredo.txt`)); return `CHAVE-${calc(`${a}*${b}`)}`; },
+    spaceName: (C) => {
+      out(`${C.read} nota secreta.txt`); // sem aspas: erro esperado
+      check(errs.length > 0, "spaceName: ler sem aspas deveria falhar");
+      errs = [];
+      return `ESPACO-${after(out(`${C.read} "nota secreta.txt"`))}`;
+    },
     seqAdd: (C) => { const n = nums(out(`${C.read} serie.txt`)); return `SEQ-${n[2] + (n[2] - n[1])}`; },
-    grepLog: (C) => { const m = out(`${C.grep} DADO registro.log`).match(/palavra=(\w+) numero=(\d+)/); return `${m[1]}_${m[2]}`; },
-    hiddenProd: (C) => { out(C.la); const [a, b] = nums(out(`${C.read} .segredo.txt`)); return `CHAVE-${calc(`${a}*${b}`)}`; },
-    twoParts: (C) => { const a = after(out(`${C.read} parte1.txt`)); out(C.la); return `${a}-${after(out(`${C.read} .parte2.txt`))}`; },
+    grepLog: (C) => {
+      check(/diferencia/.test(out(`${C.grep} Dado registro.log`)), "grepLog: busca minúscula não avisou sobre maiúsculas");
+      const m = out(`${C.grep} DADO registro.log`).match(/palavra=(\w+) numero=(\d+)/); return `${m[1]}_${m[2]}`;
+    },
+    tailLast: () => `ULTIMA-${lastWord(out("tail -n 1 chat.log"))}`,
+    wcCount: (C) => `LISTA-${nums(out(C.lines("convidados.txt"))).pop()}`,
+    sortTop: () => `TOPO-${out("sort -n -r placar.txt | head -n 1").split(" ")[1]}`,
+    grepInvert: (C) => { const r = out(`${C.grepv} OK status.log`); check(r.split("\n").length === 1, "grepInvert: mais de uma linha"); return `INTRUSO-${lastWord(r)}`; },
+    acrostic: (C) => `ACR-${out(`${C.read} poema.txt`).split("\n").map((l) => l[0]).join("")}`,
+    whoAmI: (C) => { const ip = out(C.ipcfg).match(/(\d+)\.(\d+)\.(\d+)\.(\d+)/); return `IP-${ip[3]}-${ip[4]}`; },
+    treeFind: (C) => {
+      out("pkg install tree");
+      const stack = [];
+      let path = null;
+      out("tree").split("\n").slice(1).forEach((l) => {
+        const m = l.match(/^((?:│   |    )*)(?:├── |└── )(.+)$/);
+        if (!m) return;
+        const depth = m[1].length / 4;
+        stack.length = depth;
+        stack.push(m[2].replace(/\/$/, ""));
+        if (m[2] === "chave.txt") path = stack.join("/");
+      });
+      return `ARVORE-${after(out(`${C.read} ${path}`))}`;
+    },
+    pastas: (C) => {
+      const d1 = out(C.ls).split(/\s+/).find((x) => x.endsWith("/")).slice(0, -1);
+      out(`cd ${d1}`);
+      const d2 = out(C.ls).split(/\s+/).find((x) => x.endsWith("/")).slice(0, -1);
+      out(`cd ${d2}`);
+      check(CZ.cwd === `${d1}/${d2}`, "pastas: cd não entrou");
+      return `PASTA-${after(out(`${C.read} senha.txt`))}`;
+    },
     netPing: (C) => {
       const names = out(`${C.read} servidores.txt`).split("\n").filter((l) => l.endsWith(".lan"));
       const alive = names.filter((n) => /[^0-9]0% (de perda|packet loss)/.test(out(`ping ${n}`)));
       check(alive.length === 1, `netPing: ${alive.length} servidores responderam`);
       return `VIVO-${upper(alive[0].replace(".lan", ""))}`;
     },
-    pastas: (C) => { out(C.ls); out("cd cofre"); out(C.ls); out("cd fundo"); check(CZ.cwd === "cofre/fundo", "cd não entrou em cofre/fundo"); return `PASTA-${after(out(`${C.read} senha.txt`))}`; },
 
-    acrostic: (C) => { out(C.la); return `ACR-${(out(`${C.read} poema1.txt`) + "\n" + out(`${C.read} .poema2.txt`)).split("\n").map((l) => l[0]).join("")}`; },
-    seqSquare: (C) => { const r = Math.sqrt(Number(envOf(out(C.env), "N4"))) + 1; return `QUAD-${calc(`${r}*${r}`)}`; },
-    morse: () => `MORSE-${out("morse radio.txt")}`,
-    binary: (C) => `BIN-${calc("0b" + after(out(`${C.read} binario.txt`)))}`,
-    grepCount: (C) => `ERROS-${nums(out(C.count("ERRO", "eventos.log"))).pop()}`,
-    envDiff: (C) => { const e = out(C.env); return `CONTA-${envOf(e, "BASE")}-${calc(`${envOf(e, "A")}+${envOf(e, "B")}-${envOf(e, "C")}`)}`; },
-    rot13Hidden: (C) => { out(C.la); return `R13-${out("rot13 .msg.txt")}`; },
-    twoPartsRev: (C) => { const a = after(out(`${C.read} parte1.txt`).split("\n")[0]); out(C.la); return `TROCA-${a}-${out("rev .parte2.txt")}`; },
+    // ---------- MÉDIO ----------
+    symlink: (C) => { const l = out(C.ll).split("\n").find((x) => x.includes("ultimo_backup ->")); check(out("readlink ultimo_backup") === l.split("-> ")[1], "readlink difere de ls -l"); return `LINK-${upper(l.split("-> ")[1].split("/")[1])}`; },
+    morse: (C) => { check(out(C.la).includes(".radio.txt"), "morse: oculto não aparece"); return `MORSE-${out("morse .radio.txt")}`; },
+    globParts: (C) => `PECAS-${out(`${C.read} frag*.txt | rot13`).split("\n").join("")}`,
+    binHex: (C) => { const v = out(`${C.read} valores.txt`).split("\n").map((l) => l.split("= ")[1]); return `BASES-${calc(v.join(" + "))}`; },
+    grepCase: (C) => `ERROS-${nums(out(C.counti("erro", "eventos.log"))).pop()}`,
+    diffFiles: (C) => { const d = out(`${C.diff} config_original.txt config_atual.txt`).split("\n").filter((l) => l.includes("admin_token=")); return `ALTERADO-${out(`rot13 ${d[d.length - 1].split("=")[1]}`)}`; },
     timestamp: (C) => { const h = envOf(out(C.env), "HORA_SUSPEITA"); return `HORA-${out(`${C.grep} ${h} acesso.log`).match(/usuario=(\w+)/)[1]}`; },
     netDns: (C) => {
-      const alias = envOf(out(C.env), "SERVIDOR");
-      const real = out(`nslookup ${alias}`).match(/nome canônico = (\S+?)\.?$/m)[1];
-      const ttl = out(`ping ${real}`).match(/ttl=(\d+)/i)[1];
-      return `DNS-${upper(real.split(".")[0])}-${ttl}`;
+      const alias = after(out(`${C.read} chamado.txt`).split("\n")[0]);
+      const r = out(`nslookup ${alias}`);
+      const real = r.match(/nome canônico = (\S+?)\.?$/m)[1];
+      return `DNS-${upper(real.split(".")[0])}-${r.match(/Endereço:\s+\d+\.\d+\.\d+\.(\d+)/)[1]}`;
+    },
+    cutCsv: (C) => `RAMAL-${out(`${C.grep} SEGURANCA funcionarios.csv | cut -d, -f4`)}`,
+    findName: (C) => { const p = out(C.findx("*.chave")).split("\n")[0]; return `ACHADO-${after(out(`${C.read} ${p}`))}`; },
+    uniqOnly: () => `SOLO-${out("sort chaves.txt | uniq -u")}`,
+    traceroute: (C) => {
+      const alvo = envOf(out(C.env), "ALVO");
+      const hops = out(`${C.trace} ${alvo}`).split("\n").map((l) => (l.match(/ms\s+(\S+) \[/) || l.match(/^\s*\d+\s+(\S+) \(/) || [])[1]).filter(Boolean);
+      return `ROTA-${upper(hops[hops.length - 1].split(".")[0])}`;
+    },
+    nthLine: (C) => { const n = envOf(out(C.env), "LINHA"); return `LINHA-${lastWord(out(`head -n ${n} livro.txt | tail -n 1`))}`; },
+    tarExtract: (C) => {
+      check(/relatorio\/senha\.txt/.test(out("tar -tf backup.tar.gz")), "tar -tf não listou");
+      out("tar -xf backup.tar.gz");
+      out("cd relatorio");
+      return `TAR-${after(out(`${C.read} senha.txt`))}`;
+    },
+    ttlOs: (C) => {
+      const names = out(`${C.read} servidores.txt`).split("\n").filter((l) => l.endsWith(".lan"));
+      const win = names.filter((n) => /TTL=128|ttl=128/.test(out(`ping ${n}`)));
+      check(win.length === 1, `ttlOs: ${win.length} com TTL 128`);
+      return `WIN-${upper(win[0].replace(".lan", ""))}`;
     },
 
-    base64: (C) => { out(C.la); return `B64-${out("base64 -d .dados.b64")}`; },
-    hexWord: () => `HEX-${out("unhex hex.txt")}`,
-    seqMulHex: (C) => { const n = out(`${C.read} geo.txt`).match(/0x[0-9A-F]+/g).map((h) => Number(calc(h))); return `GEO-${n[2] * (n[2] / n[1])}`; },
-    binSum: (C) => { const b = out(`${C.read} bits.txt`).match(/[01]{3,}/g); return `SOMA-${calc(`0b${b[0]} + 0b${b[1]}`)}`; },
-    caesar: (C) => { const k = envOf(out(C.env), "DESLOCAMENTO"); return `CES-${out(`caesar -${k} cesar.txt`)}`; },
-    permissoes: (C) => { const name = out(C.ll).split("\n").find((l) => l.startsWith("-rwx")).trim().split(/\s+/).pop(); return `EXEC-${out(`${C.read} ${name}`).split(" ").pop()}`; },
+    // ---------- DIFÍCIL ----------
+    duBig: () => { const rows = out("du -s *").split("\n").map((l) => l.split("\t")).filter((r) => r[1].startsWith("proj_")); rows.sort((a, b) => b[0] - a[0]); return `DISCO-${upper(rows[0][1].replace("proj_", ""))}`; },
+    caesarBrute: () => `BRUTA-${lastWord(out("caesar -a interceptado.txt").split("\n").find((l) => /: A SENHA E /.test(l)))}`,
+    passwdUid0: () => `FANTASMA-${upper(out("cut -d: -f1,3 passwd").split("\n").find((l) => l.endsWith(":0") && !l.startsWith("root")).split(":")[0])}`,
+    stringsBin: (C) => {
+      const v = out("strings dump.bin").split("\n").find((l) => l.startsWith("SENHA=")).slice(6);
+      return `STR-${out(`base64 -d ${v}`)}`;
+    },
+    fileType: (C) => { const name = out("file *").split("\n").find((l) => l.includes(".jpg: ASCII text")).split(":")[0]; return `TIPO-${after(out(`${C.read} ${name}`).split("\n")[1])}`; },
+    sedClean: (C) => { const tok = envOf(out(C.env), "RUIDO"); return `SED-${lastWord(out(`sed 's/${tok}//g' interceptado.txt`))}`; },
+    md5Find: (C) => {
+      const man = out(`${C.read} manifesto.md5`).split("\n").map((l) => l.split(/\s+/));
+      const bad = man.filter(([h, f]) => C.hash(f) !== h);
+      check(bad.length === 1, `md5Find: ${bad.length} arquivos diferentes`);
+      return `HASH-${upper(bad[0][1].replace(".conf", ""))}`;
+    },
+    awkSum: (C) => { const p = envOf(out(C.env), "PRODUTO"); return `TOTAL-${out(`awk '$2=="${p}" {s+=$3} END {print s}' vendas.txt`)}`; },
+    netstatRev: () => {
+      const line = out("netstat -an").split("\n").find((l) => l.includes("ESTABLISHED") && !/\s10\.\d+\.\d+\.\d+:\d+\s+ESTABLISHED/.test(l));
+      const ip = line.trim().split(/\s+/)[2].split(":")[0];
+      return `EXFIL-${upper(out(`nslookup ${ip}`).match(/nome = (\S+?)\.?$/m)[1].split(".")[0])}`;
+    },
+    trSubst: (C) => {
+      const t = out(`${C.read} tabela.txt`);
+      const normal = t.match(/NORMAL: (\w+)/)[1], cifra = t.match(/CIFRA:\s+(\w+)/)[1];
+      return `TR-${out(`${C.read} msg.txt | tr '${cifra}' '${normal}'`)}`;
+    },
+    chmodRun: (C) => {
+      out("./abrir.sh");
+      check(errs.some((e) => /Permissão negada/.test(e)), "chmodRun: rodou sem permissão");
+      errs = [];
+      out("chmod +x abrir.sh");
+      check(/rwx/.test(out(`${C.ll}`)), "chmodRun: chmod não mudou o modo");
+      return `EXEC-${out("./abrir.sh")}`;
+    },
+    psKill: (C) => {
+      // tasklist: Nome PID PPID CPU%  |  ps aux: USER PID %CPU CMD
+      const parsed = out(C.ps).split("\n").map((l) => l.trim().split(/\s+/)).filter((c) => /^\d+$/.test(c[1]));
+      const best = parsed.map((c) => ({ pid: c[1], cpu: Number(C.ps === "tasklist" ? c[3] : c[2]) })).sort((a, b) => b.cpu - a.cpu)[0];
+      check(best.cpu > 90, `psKill: maior CPU ${best.cpu}`);
+      out(C.kill(best.pid));
+      return `CPU-${lastWord(out(`${C.read} liberado.txt`))}`;
+    },
     netPort: (C) => {
       const host = envOf(out(C.env), "ALVO");
       const port = out(`nmap ${host}`).split("\n").map((l) => parseInt(l, 10)).find((p) => p && p !== 22 && p !== 80);
       const enc = out(`nc ${host} ${port}`).match(/CHAVE \(ROT13\): (\w+)/)[1];
       return `PORTA-${port}-${out(`rot13 ${enc}`)}`;
     },
-    chain: (C) => { const e = out(C.env); const f = out(`${C.read} ${envOf(e, "ALVO")}`).split("\n")[0]; return `TRILHA-${out(`rot13 ${after(f)}`)}-${envOf(e, "CODIGO")}`; },
     netCurl: (C) => {
       const site = envOf(out(C.env), "SITE").replace(/\/$/, "");
-      const path = out(`curl ${site}/`).match(/painel antigo em (\S+)/)[1];
+      const path = out(`curl ${site}/robots.txt`).match(/Disallow: (\S+)/)[1];
       const token = out(`curl ${site}${path}`).match(/token=([^<\s]+)/)[1];
       return `WEB-${out(`base64 -d ${token}`)}`;
     },
@@ -146,11 +239,54 @@ Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquist
       return `ATAQUE-${top[1].replace(/\./g, "-")}`;
     },
 
-    xor: (C) => `XOR-${out(`xor ${envOf(out(C.env), "CHAVE_XOR")} bytes.txt`)}`,
-    fibBin: (C) => { const n = after(out(`${C.read} fib.txt`)).match(/[01]+/g).map((b) => Number(calc("0b" + b))); return `FIB-${n[3] + n[4]}`; },
+    // ---------- MAGO ----------
+    regexCode: (C) => { const r = out(C.regex("codigos.txt")); check(r.split("\n").length === 1, "regexCode: mais de um código"); return `REGEX-${r}`; },
+    dnsTxt: (C) => { const d = envOf(out(C.env), "DOMINIO"); const v = out(`nslookup -type=TXT ${d}`).match(/cmdzero-chave=([^"]+)"/)[1]; check(out(`dig TXT ${d}`).includes(v), "dig TXT difere"); return `TXT-${out(`base64 -d ${v}`)}`; },
+    curlHeaders: (C) => { const api = envOf(out(C.env), "API"); check(out(`curl ${api}`) === "<html></html>", "curlHeaders: corpo não está vazio"); return `HEAD-${out(`unhex ${out(`curl -I ${api}`).match(/X-Chave: (.+)$/m)[1]}`)}`; },
+    arpSpoof: (C) => {
+      const gw = envOf(out(C.env), "GATEWAY");
+      // Linux: nome (ip) em mac  |  Windows: ip  mac-com-traços  dinâmico  (nome)
+      const rows = out("arp -a").split("\n").map((l) => {
+        const u = l.match(/^(\S+) \(([\d.]+)\) em (\S+)/);
+        if (u) return u;
+        const w = l.match(/^\s*([\d.]+)\s+(\S+)\s+dinâmico\s+\((\S+)\)/);
+        return w && [l, w[3], w[1], w[2].replace(/-/g, ":")];
+      }).filter(Boolean);
+      const mac = rows.find((r) => r[2] === gw)[3];
+      const imp = rows.filter((r) => r[3] === mac && r[2] !== gw);
+      check(imp.length === 1, `arpSpoof: ${imp.length} impostores`);
+      return `ARP-${upper(imp[0][1].replace(".lan", ""))}`;
+    },
+    epochLog: (C) => {
+      const h = envOf(out(C.env), "HORA_ATAQUE").replace(" UTC", "");
+      const ts = out(`date -d "${h}" +%s`);
+      check(out(`date -d @${ts}`).includes(h.split(" ")[1]), "epochLog: date não faz ida e volta");
+      return `EPOCH-${out(`${C.grep} ${ts} eventos.log`).match(/usuario=(\w+)/)[1]}`;
+    },
+    xorKnown: (C) => { const first = nums(out(`${C.read} bytes.txt`))[0]; const k = calc(`${first}^67`); return `XOR-${out(`xor ${k} bytes.txt`).split("-")[1]}`; },
+    cronJob: (C) => { const p = out("crontab -l").split("\n").pop().trim().split(/\s+/).pop(); return `CRON-${out(`unhex ${out(`${C.read} ${p}`).match(/chave \(hex\): ([0-9A-F ]+)/)[1]}`)}`; },
+    whichPath: (C) => { const p = out("which relatorio"); check(p.includes(".local"), `whichPath: which deu ${p}`); return `PATH-${out(`rot13 ${out(`${C.read} ${p}`).match(/assinatura \(rot13\): (\w+)/)[1]}`)}`; },
     triple: (C) => `TRIPLA-${out(`${C.read} nexo.dat | base64 -d | rot13 | rev`)}`,
-    caesarHidden: (C) => { out(C.la); const k = nums(out(`${C.read} .chave.txt`))[0]; return `MSG-${out(`caesar -${k} msg.txt`)}`; },
-    hexNum: (C) => { const m = out(`${C.grep} CHK sistema.log`).match(/ref=(\w+) valor=(0x\w+)/); return `CHK-${out(`rev ${m[1]}`)}-${calc(m[2])}`; },
+    zipPass: (C) => {
+      out(C.la);
+      const pass = out(`${C.read} .bash_history`).match(/zip -P (\S+) cofre\.zip/)[1];
+      out("unzip -P errada cofre.zip");
+      check(errs.some((e) => /incorrect password/.test(e)), "zipPass: senha errada não falhou");
+      errs = [];
+      out(`unzip -P ${pass} cofre.zip`);
+      return `ZIP-${after(out(`${C.read} segredo.txt`))}`;
+    },
+    psParent: (C) => {
+      const spy = () => out("ps -ef").split("\n").find((l) => l.includes("espiao")).trim().split(/\s+/);
+      const s1 = spy();
+      out(`kill ${s1[1]}`);
+      const s2 = spy();
+      check(s2[1] !== s1[1], "psParent: espiao não renasceu com outro PID");
+      out(`kill ${s2[2]}`);
+      check(!out("ps -ef").includes("espiao"), "psParent: espiao continua vivo");
+      out(C.la);
+      return `PAI-${out(`base64 -d ${out(`${C.read} .relatorio_sombra`).match(/Chave: (\S+)/)[1]}`)}`;
+    },
     chain3: (C) => {
       const f1 = envOf(out(C.env), "INICIO");
       const c1 = out(`${C.read} ${f1}`);
@@ -168,48 +304,66 @@ Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquist
       check(out("ls -a").includes(".flag"), "netSsh: .flag não aparece no servidor");
       const w = out("unhex .flag");
       out("exit");
-      check(!D.getElementById("promptPrefix").textContent.includes("@" + host.split(".")[0]), "netSsh: exit não saiu");
       return `SSH-${w}`;
-    },
-    deepdir: (C) => {
-      for (const d of [".sistema", ".nucleo", ".cofre"]) {
-        check(out(C.la).includes(d + "/"), `deepdir: ${d}/ não aparece com ${C.la}`);
-        out(`cd ${d}`);
-      }
-      return `RAIZ-${out("morse sinal.txt")}`;
     },
     netPivot: (C) => {
       const a = out(`${C.read} acesso.txt`);
       const jump = a.match(/salto: (\S+)/)[1];
-      const notes0 = out(`curl http://${jump.replace(/^salto/, "x")}/`); // ruído: host inexistente
-      check(/curl: \(6\)/.test(notes0), "netPivot: curl em host inexistente não falhou");
-      errs = errs.filter((e) => !e.includes("curl: (6)"));
       sshLogin(a.match(/usuario: (\S+)/)[1], jump, a.match(/senha: (\S+)/)[1]);
       const url = out("cat notas.txt").match(/http:\/\/\S+/)[0];
       const page = out(`curl ${url}`);
       const k = page.match(/chave_xor=(\d+)/)[1];
       const w = out(`xor ${k} ${page.match(/dados=([\d ]+)/)[1]}`);
       out("exit");
-      // De fora do salto o cofre não responde
       const blocked = out(`curl ${url}`);
       check(/inacessível/.test(blocked), "netPivot: cofre respondeu de fora do salto");
       errs = errs.filter((e) => !e.includes("inacessível"));
       return `PIVO-${w}`;
+    },
+    finalBoss: (C) => {
+      out("tar -xf resgate.tar.gz");
+      const user = after(out(`${C.read} resgate/usuario.txt`));
+      const pass = out(`${C.read} resgate/senha.b64 | base64 -d`);
+      sshLogin(user, "nucleo.cmdzero", pass);
+      const pid = out("ps aux").split("\n").find((l) => l.includes("sombra --trancar")).trim().split(/\s+/)[1];
+      out(`kill ${pid}`);
+      check(out("ls -a").includes(".chave_final"), "finalBoss: chave não apareceu");
+      const w = out("cat .chave_final | rot13 | rev");
+      out("exit");
+      return `NUCLEO-${w}`;
     }
   };
 
   const CMDS = {
-    win: { ls: "dir", la: "dir /a", ll: "dir /q", read: "type", env: "set", grep: "findstr", count: (t, f) => `find /c "${t}" ${f}` },
-    unix: { ls: "ls", la: "ls -a", ll: "ls -l", read: "cat", env: "env", grep: "grep", count: (t, f) => `grep ${t} ${f} | wc -l` }
+    win: {
+      ls: "dir", la: "dir /a", ll: "dir /q", read: "type", env: "set", grep: "findstr", grepv: "findstr /v", ipcfg: "ipconfig",
+      lines: (f) => `find /c /v "" ${f}`, counti: (t, f) => `find /i /c "${t}" ${f}`, diff: "fc", findx: (p) => `dir /s /b /a ${p}`,
+      trace: "tracert", ps: "tasklist", regex: (f) => `findstr /r "^[A-Z][A-Z][A-Z]-[0-9][0-9][0-9][0-9]-[A-Z][A-Z]$" ${f}`, kill: (p) => `taskkill /PID ${p} /F`,
+      hash: (f) => out(`certutil -hashfile ${f} MD5`).split("\n")[1]
+    },
+    unix: {
+      ls: "ls", la: "ls -a", ll: "ls -l", read: "cat", env: "env", grep: "grep", grepv: "grep -v", ipcfg: "ifconfig",
+      lines: (f) => `wc -l ${f}`, counti: (t, f) => `grep -i -c ${t} ${f}`, diff: "diff", findx: (p) => `find . -name "${p}"`,
+      trace: "traceroute", ps: "ps aux", regex: (f) => `grep -E '^[A-Z]{3}-[0-9]{4}-[A-Z]{2}$' ${f}`, kill: (p) => `kill ${p}`,
+      hash: (f) => out(`md5sum ${f}`).split(/\s+/)[0]
+    }
   };
 
-  // Camada extra das fases finais: descobre as pastas (ocultas) e entra nelas
-  function enterHidden(lvl, C) {
-    for (const seg of lvl.hiddenPath.split("/").filter(Boolean)) {
-      check(out(C.la).includes(seg + "/"), `${lvl.id}: pasta ${seg}/ não aparece com ${C.la}`);
-      out(`cd ${seg}`);
-    }
-  }
+  // help mostra o manual da fase atual; a fase começa com o cursor na barra de comandos
+  CZ.go("dificil", CZ.levels.dificil.findIndex((l) => l.kind === "trSubst") + 1);
+  await sleep(10);
+  check(D.activeElement && D.activeElement.id === "cmdInput", `foco ao abrir fase: ${D.activeElement && D.activeElement.id}`);
+  const helpTxt = out("help");
+  check(helpTxt.startsWith("NESTA FASE") && helpTxt.includes("TROCAR LETRAS: tr"), "help não mostra o manual da fase");
+  check(/^Novo nesta fase: TROCAR LETRAS/m.test(scr.textContent.split("\n").join("\n")) || [...scr.children].some((l) => l.textContent.startsWith("Novo nesta fase: TROCAR LETRAS")), "boot não anuncia o conceito novo");
+  check(out("man awk").includes("AWK:"), "man awk não achou o verbete");
+  // Reabrir a fase zera a máquina (arquivos extraídos somem)
+  CZ.go("medio", CZ.levels.medio.findIndex((l) => l.kind === "tarExtract") + 1);
+  out("tar -xf backup.tar.gz");
+  check(out("ls").includes("relatorio/"), "tar -xf não criou a pasta");
+  CZ.go("medio", CZ.levels.medio.findIndex((l) => l.kind === "tarExtract") + 1);
+  check(!out("ls").includes("relatorio/"), "reabrir a fase não zerou os arquivos extraídos");
+  errs = [];
 
   let tierModals = 0;
   for (const tier of ["facil", "medio", "dificil", "mago"]) {
@@ -220,7 +374,7 @@ Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquist
       CZ.go(tier, lvl.index);
       errs = [];
       let ans;
-      try { enterHidden(lvl, C); ans = solvers[lvl.kind](C); } catch (e) { ans = "EXCEÇÃO " + e.message; }
+      try { ans = solvers[lvl.kind](C); } catch (e) { ans = "EXCEÇÃO " + e.message; }
       errs.forEach((e) => fails.push(`${lvl.id} (${lvl.kind}): ${e}`));
       check(ans === lvl.answer, `${lvl.id} (${lvl.kind}): derivou '${ans}', esperado '${lvl.answer}'`);
       CZ.validateAnswer(ans.toLowerCase());
@@ -234,11 +388,11 @@ Joga as 120 fases usando só o que o terminal mostra, testa o tutorial, conquist
     }
   }
   check(tierModals === 4, `modal de nível concluído abriu ${tierModals}/4 vezes`);
-  check(Object.keys(CZ.state.solved).length === 120, `resolvidas: ${Object.keys(CZ.state.solved).length}/120`);
+  check(Object.keys(CZ.state.solved).length === 60, `resolvidas: ${Object.keys(CZ.state.solved).length}/60`);
 
   // ---------- 4. Conquistas e erros/dicas ----------
   const ach = Object.keys(CZ.state.achievements);
-  ["primeiro", "tutorial", "semdica5", "perfeito10", "explorador", "radio", "imperador", "decodificador", "rico", "rede", "hacker", "analista", "t_facil", "t_medio", "t_dificil", "t_mago", "arquimago", "lenda"]
+  ["primeiro", "tutorial", "semdica5", "perfeito10", "explorador", "radio", "imperador", "decodificador", "rico", "rede", "sysadmin", "hacker", "analista", "t_facil", "t_medio", "t_dificil", "t_mago", "arquimago", "lenda"]
     .forEach((id) => check(ach.includes(id), `conquista não liberada: ${id}`));
 
   // Fase nova com erros e dicas: 1 estrela e bônus menor
