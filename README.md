@@ -14,6 +14,7 @@ Jogo de enigmas num terminal simulado. São 60 fases em 4 níveis (Fácil, Médi
   - cifras: ROT13, Morse, bases numéricas, César por força bruta, XOR com texto conhecido
 - **`help` mostra o manual da fase.** O topo explica o comando novo (sintaxe e exemplo genérico, sem a resposta). `man <comando>` mostra o manual de qualquer comando.
 - **Curva de dificuldade.** O Fácil usa um conceito por vez. O Médio combina o novo com um que já apareceu. Difícil e Mago encadeiam vários, até a fase final, que junta tudo.
+- **Terminal clássico (Menu > Aparência).** Você digita direto no terminal, como num terminal comum, e a resposta também: `PALAVRA-123` + Enter. Resposta errada dá "Comando inválido" e conta como tentativa. Um comando digitado errado (ex: `lss`) não conta.
 - A fase 1 é um tutorial guiado. Os botões acima da barra executam os comandos.
 - Cada jogador recebe uma semente própria, então as respostas mudam de pessoa para pessoa.
 - Estrelas, moedas, dicas, conquistas e uma história em 4 capítulos.

@@ -485,6 +485,31 @@ Joga as 60 fases usando só o que o terminal mostra, testa o tutorial, conquista
   check(!D.body.classList.contains("immersive") && W.getComputedStyle(D.querySelector(".topbar")).display === "flex", "imersivo: não saiu");
   W.Element.prototype.requestFullscreen = origReq;
 
+  // ---------- 10. Terminal clássico: digita e responde direto no terminal ----------
+  CZ.applyNewState(Object.assign(CZ.defaultState(), { seed: 4242, tutorialDone: true }));
+  D.getElementById("btnClassic").click();
+  const form = D.getElementById("cmdForm");
+  check(CZ.state.classic && D.body.classList.contains("classic"), "clássico: não ligou");
+  check(form.parentElement === scr, "clássico: prompt não foi para dentro do terminal");
+  check(W.getComputedStyle(D.querySelector(".bottom-dock")).display === "none", "clássico: barra de resposta continua visível");
+  CZ.go("facil", 4); // rot13
+  const lvlC = CZ.levels.facil[3];
+  CZ.runCommand("rot13 cifra.txt");
+  check(scr.lastElementChild === form, "clássico: saída não entrou antes do prompt");
+  ["lss", "abc", "rot14 x"].forEach((c) => CZ.runCommand(c)); // comandos errados: não contam como tentativa
+  check(/Comando não reconhecido: 'lss'/.test(scr.textContent), "clássico: comando errado sem mensagem");
+  CZ.runCommand("ERRADO-1");
+  CZ.runCommand("errado_2");
+  check((scr.textContent.match(/Comando inválido: '/g) || []).length === 2, "clássico: resposta errada não deu 'Comando inválido'");
+  CZ.runCommand("clear");
+  check(scr.childElementCount === 1 && scr.firstElementChild === form, "clássico: clear apagou o prompt");
+  CZ.runCommand(lvlC.answer.toLowerCase());
+  check(CZ.state.solved[lvlC.id] && CZ.state.solved[lvlC.id].stars === 2, `clássico: estrelas ${CZ.state.solved[lvlC.id] && CZ.state.solved[lvlC.id].stars} (esperado 2: 2 respostas erradas, comandos errados não contam)`);
+  await sleep(1500); // próxima fase abre sozinha
+  check(CZ.state.currentByTier.facil === 5 && form.parentElement === scr, "clássico: não avançou para a próxima fase com o prompt no terminal");
+  D.getElementById("btnClassic").click();
+  check(!CZ.state.classic && form.parentElement !== scr && W.getComputedStyle(D.querySelector(".bottom-dock")).display !== "none", "clássico: não desligou direito");
+
   const res = document.getElementById("RESULT");
   res.className = fails.length ? "bad" : "ok";
   res.textContent = (fails.length ? `FALHOU (${fails.length}):\n- ${fails.join("\n- ")}` : "OK: todos os testes passaram") + "\n" + log.join("\n");

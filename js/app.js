@@ -88,6 +88,7 @@
       theme: "phosphor",
       fontScale: 1,
       sound: true,
+      classic: false, // terminal clássico: digita direto no terminal e responde como se fosse comando
       coins: START_COINS,
       tier: "facil",
       currentByTier: { facil: 1, medio: 1, dificil: 1, mago: 1 },
@@ -107,7 +108,7 @@
     const s = Object.assign(d, raw || {});
     if (s.levelsVersion !== LEVELS_VERSION) {
       // Enigmas mudaram: mantém perfil e preferências, zera progresso.
-      const keep = { name: s.name, avatar: s.avatar, photoData: s.photoData, osMode: s.osMode, theme: s.theme, installedPkgs: s.installedPkgs };
+      const keep = { name: s.name, avatar: s.avatar, photoData: s.photoData, osMode: s.osMode, theme: s.theme, installedPkgs: s.installedPkgs, classic: s.classic };
       Object.assign(s, defaultState(), keep);
     }
     if (!TIERS.includes(s.tier)) s.tier = "facil";
@@ -118,6 +119,7 @@
     s.installedPkgs = Array.isArray(s.installedPkgs) ? [...new Set(s.installedPkgs.filter((p) => INSTALLABLE_PKGS[p]))] : [];
     s.history = Array.isArray(s.history) ? s.history.slice(-80) : [];
     s.fontScale = Math.min(1.4, Math.max(0.8, Number(s.fontScale) || 1));
+    s.classic = !!s.classic;
     s.stats = Object.assign({ noHintStreak: 0, bestNoHint: 0 }, s.stats);
     s.seed = (s.seed >>> 0) || newSeed();
     s.levelsVersion = LEVELS_VERSION;
@@ -317,8 +319,11 @@
     const d = document.createElement("div");
     d.className = cls || "line-out";
     d.textContent = text;
-    scr.appendChild(d);
-    while (scr.childElementCount > MAX_CONSOLE_LINES) scr.firstElementChild.remove();
+    // Terminal clássico: o prompt mora no fim do terminal; a saída entra antes dele
+    const form = cmdFormEl();
+    if (form.parentElement === scr) scr.insertBefore(d, form);
+    else scr.appendChild(d);
+    while (scr.childElementCount > MAX_CONSOLE_LINES && scr.firstElementChild !== form) scr.firstElementChild.remove();
     // Rolagem agrupada: um layout por frame, não um por linha
     if (!appendLine._raf) {
       appendLine._raf = requestAnimationFrame(() => {
@@ -327,6 +332,35 @@
       });
     }
   }
+
+  // O formulário de comando sai da página quando o terminal clássico limpa a tela: guardamos a referência.
+  let CMD_FORM = null;
+  const cmdFormEl = () => CMD_FORM || (CMD_FORM = $("cmdForm"));
+
+  function clearScreen() {
+    const form = cmdFormEl();
+    const hadFocus = document.activeElement === $("cmdInput");
+    $("consoleScreen").replaceChildren();
+    applyClassic();
+    if (hadFocus && state.classic) form.querySelector("input").focus({ preventScroll: true });
+  }
+
+  // Terminal clássico: move a linha de comando para dentro do terminal (e de volta)
+  function applyClassic() {
+    const on = !!state.classic;
+    document.body.classList.toggle("classic", on);
+    const form = cmdFormEl();
+    const scr = $("consoleScreen");
+    if (on && form.parentElement !== scr) scr.appendChild(form);
+    else if (!on && form.parentElement === scr) $("hashForm").before(form);
+    if (on) {
+      $("acBox").classList.remove("open");
+      scr.scrollTop = scr.scrollHeight;
+    }
+  }
+
+  // Terminal clássico: "PALAVRA-123" (palavras com - ou _, e não é comando) é uma tentativa de resposta
+  const looksLikeAnswer = (line) => /^[A-Za-z0-9]+([-_][A-Za-z0-9.]+)+$/.test(line) && !getAllowedCommands().includes(line.toLowerCase());
 
   function getPromptLabel() {
     const cwd = run.cwd;
@@ -370,6 +404,7 @@
     enterLevel();
     const lvl = getLevel();
     document.documentElement.setAttribute("data-theme", state.theme);
+    applyClassic();
     document.documentElement.style.setProperty("--fs", String(state.fontScale));
     SFX.setEnabled(state.sound);
 
@@ -475,7 +510,7 @@
     setPasswordMode(false);
     $("promptPrefix").textContent = getPromptLabel();
     const lvl = getLevel();
-    $("consoleScreen").replaceChildren();
+    clearScreen();
     const st = STORY[state.tier];
     if (lvl.index === 1 && !state.storySeen[state.tier]) {
       state.storySeen[state.tier] = true;
@@ -490,6 +525,7 @@
       appendLine(`Comece com '${c.ls}' para listar e '${c.read} <arquivo>' para ler. Toque numa palavra do terminal para usá-la.`, "line-dim");
       const novo = phaseManual(lvl).map((t) => t.split(":")[0]);
       if (novo.length) appendLine(`Novo nesta fase: ${novo.join(", ")}. Digite help para ver como usar.`, "line-warn");
+      if (state.classic) appendLine(`Para responder, digite a resposta aqui mesmo, como um comando (formato: ${lvl.format}).`, "line-dim");
     }
     focusCmd();
   }
@@ -520,7 +556,9 @@
       match: (c) => /^(env|set|printenv)(\s|$)/i.test(c)
     },
     {
-      text: () => "Some VALOR_1 + VALOR_2 (ex: digite calc 10+20). Depois escreva PREFIXO-SOMA na barra de resposta e toque em Enviar.",
+      text: () => (state.classic
+        ? "Some VALOR_1 + VALOR_2 (ex: digite calc 10+20). Depois digite PREFIXO-SOMA aqui no terminal e aperte Enter."
+        : "Some VALOR_1 + VALOR_2 (ex: digite calc 10+20). Depois escreva PREFIXO-SOMA na barra de resposta e toque em Enviar."),
       chip: () => "",
       match: () => false
     }
@@ -995,6 +1033,12 @@
     SFX.run();
 
     appendLine(`${getPromptLabel()} ${trimmed}`, "line-cmd");
+
+    // Terminal clássico: a resposta é digitada como se fosse um comando
+    if (state.classic && !run.session && looksLikeAnswer(trimmed)) {
+      validateAnswer(trimmed, true);
+      return;
+    }
 
     const { stages, unclosed } = tokenize(trimmed);
     if (unclosed) {
@@ -1502,7 +1546,7 @@
     const rest = args.join(" ");
 
     if (cmd === "clear" || cmd === "cls") {
-      $("consoleScreen").replaceChildren();
+      clearScreen();
       return;
     }
     if (cmd === "help" || cmd === "ajuda" || cmd === "?") {
@@ -2020,7 +2064,7 @@
   // ===================== Resposta, recompensas e conquistas =====================
   const normalizeKey = (str) => String(str || "").trim().toUpperCase().replace(/\s+/g, " ");
 
-  function validateAnswer(raw) {
+  function validateAnswer(raw, inline) {
     const lvl = getLevel();
     const norm = normalizeKey(raw).replace(/^(CHAVE EXATA|RESPOSTA)\s*:\s*/, "");
     if (!norm) {
@@ -2048,7 +2092,8 @@
       appendLine("[PERTO] Isso faz parte da resposta, mas está incompleto.", "line-warn");
       showToast("Perto!");
     } else {
-      appendLine(`[X] Resposta incorreta. Formato esperado: ${lvl.format}`, "line-err");
+      if (inline) appendLine(`Comando inválido: '${String(raw).trim()}' não é um comando nem a resposta desta fase.`, "line-err");
+      else appendLine(`[X] Resposta incorreta. Formato esperado: ${lvl.format}`, "line-err");
       showToast("Incorreto");
     }
     if (run.wrong === 3) appendLine("Travou? Toque em 'Dicas' no topo para receber uma pista.", "line-warn");
@@ -2332,6 +2377,7 @@
     $("btnTheme").textContent = `Tema: ${THEME_NAMES[state.theme]}`;
     $("fontLabel").textContent = `${Math.round(state.fontScale * 100)}%`;
     $("btnSound").textContent = `Som: ${state.sound ? "ligado" : "desligado"}`;
+    $("btnClassic").textContent = `Terminal clássico: ${state.classic ? "ligado" : "desligado"}`;
     const got = ACHIEVEMENTS.filter((a) => state.achievements[a.id]).length;
     $("achCount").textContent = `(${got}/${ACHIEVEMENTS.length})`;
     const frag = document.createDocumentFragment();
@@ -2499,7 +2545,7 @@
     }
     resetArmed = 0;
     btn.textContent = "Reiniciar tudo";
-    const keep = { name: state.name, avatar: state.avatar, photoData: state.photoData, theme: state.theme, sound: state.sound, fontScale: state.fontScale, osMode: state.osMode };
+    const keep = { name: state.name, avatar: state.avatar, photoData: state.photoData, theme: state.theme, sound: state.sound, fontScale: state.fontScale, osMode: state.osMode, classic: state.classic };
     applyNewState(Object.assign(defaultState(), keep));
     closeModal("menuModal");
     showToast("Progresso reiniciado");
@@ -2661,10 +2707,12 @@
   });
 
   $("consoleScreen").addEventListener("click", (e) => {
+    if (e.target.closest && e.target.closest("#cmdForm")) return; // clique no próprio prompt (terminal clássico)
     const sel = window.getSelection();
     if (sel && sel.toString()) return;
     const tok = tokenAt(e.clientX, e.clientY);
     if (tok) insertToken(tok);
+    else if (state.classic && e.target.id !== "cmdInput") $("cmdInput").focus({ preventScroll: true });
   });
 
   $("tierSelect").addEventListener("change", (e) => {
@@ -2732,6 +2780,15 @@
   };
   $("btnFontUp").addEventListener("click", () => setFont(0.1));
   $("btnFontDown").addEventListener("click", () => setFont(-0.1));
+  $("btnClassic").addEventListener("click", () => {
+    state.classic = !state.classic;
+    saveState();
+    renderUI();
+    renderMenu();
+    appendLine(state.classic
+      ? "Terminal clássico ligado: digite os comandos aqui mesmo. Para responder, digite a resposta como se fosse um comando (ex: PALAVRA-123)."
+      : "Terminal clássico desligado: comandos na barra de baixo, resposta na barra de resposta.", "line-dim");
+  });
   $("btnSound").addEventListener("click", () => {
     state.sound = !state.sound;
     SFX.setEnabled(state.sound);

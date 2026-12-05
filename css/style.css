@@ -545,3 +545,29 @@ video, canvas { width: 100%; max-height: 160px; border-radius: 6px; background: 
   .chip.pulse { animation: none; }
   .progress-fill, .sticker-toast { transition: none; }
 }
+
+/* ---------- Terminal clássico: digita direto no terminal ---------- */
+body.classic .bottom-dock,
+body.classic .quick-cmds,
+body.classic .console-screen #cmdForm .btn { display: none; }
+body.classic .console-screen #cmdForm { display: flex; align-items: baseline; gap: 0.6ch; margin-top: 6px; }
+body.classic .console-screen .prompt-label {
+  font-size: inherit;
+  max-width: none;
+  overflow: visible;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
+body.classic .console-screen .cmd-input {
+  background: transparent;
+  border: none;
+  border-radius: 0;
+  padding: 0;
+  font: inherit;
+  color: var(--fg);
+  caret-color: var(--accent);
+}
+body.classic .console-screen .cmd-input::placeholder { color: transparent; }
+@media (max-width: 640px) {
+  body.classic .console-screen .cmd-input { font-size: max(16px, calc(12.5px * var(--fs))); } /* evita zoom automático no iOS */
+}
