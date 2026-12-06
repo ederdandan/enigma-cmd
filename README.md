@@ -12,6 +12,7 @@ Jogo de enigmas num terminal simulado. São 60 fases em 4 níveis (Fácil, Médi
   - sistema: `ps`/`tasklist`, `kill`/`taskkill`, processo pai (PPID), `crontab`, `PATH` e `which`, tempo Unix com `date`
   - rede simulada: `ping` e TTL, `nslookup` (apelido, DNS reverso, registro TXT), `traceroute`, `netstat`, `arp` (MAC clonado), `nmap`, `nc`, `curl` (`robots.txt`, `-I`), `ssh` e pivô entre servidores
   - cifras: ROT13, Morse, bases numéricas, César por força bruta, XOR com texto conhecido
+- **Opções como no terminal real.** `cut -c1`, `grep -o -r -A`, `sort -k -t`, `tail -n +5`, `ps -fp`, `nmap -p -sV`, `curl -v`, `dig +short`… Opção que o jogo não tem dá o erro do terminal real (`opção inválida -- 'z'`) e lista as que funcionam. `<comando> --help` (no Windows, `/?`) mostra essas opções.
 - **`help` mostra o manual da fase.** O topo explica o comando novo (sintaxe e exemplo genérico, sem a resposta). `man <comando>` mostra o manual de qualquer comando.
 - **Curva de dificuldade.** O Fácil usa um conceito por vez. O Médio combina o novo com um que já apareceu. Difícil e Mago encadeiam vários, até a fase final, que junta tudo.
 - **Terminal clássico (Menu > Aparência).** Você digita direto no terminal, como num terminal comum, e a resposta também: `PALAVRA-123` + Enter. Resposta errada dá "Comando inválido" e conta como tentativa. Um comando digitado errado (ex: `lss`) não conta.
@@ -53,10 +54,11 @@ Abra http://localhost:8765/. O `index.html` também abre direto do arquivo, mas 
   - houver resposta repetida ou dica que entregue a resposta;
   - a curva de dificuldade não subir.
 - `tests/e2e.html` (servido por http) joga as 60 fases usando só o que o terminal mostra. Com `?alt`, joga trocando os modos Windows e Linux.
+- `tests/options.html` (servido por http) monta uma máquina conhecida e confere a saída exata de cada opção dos comandos.
 - `tests/perf.html` (servido por http) mede a performance.
 
 ## Publicar uma versão nova
 
-Mude `CACHE` em `sw.js` (ex: `cmd-zero-v8`) para os jogadores receberem a atualização. Se os enigmas mudarem, aumente `LEVELS_VERSION` em `js/app.js`: isso zera o progresso e mantém o perfil.
+Mude `CACHE` em `sw.js` (ex: `cmd-zero-v9`) para os jogadores receberem a atualização. Se os enigmas mudarem, aumente `LEVELS_VERSION` em `js/app.js`: isso zera o progresso e mantém o perfil.
 
 Modo dev: adicione `?dev=1` à URL e segure o logo para ver a resposta da fase.

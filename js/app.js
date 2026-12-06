@@ -160,6 +160,7 @@
 
   // Estado da fase atual (não salvo)
   const run = {
+    prevCwd: undefined, // cd -
     cwd: "", localCwd: "", wrong: 0, levelId: "", histIndex: state.history.length, acItems: [], acActive: 0, lastInput: "cmd",
     session: null, // sessão ssh: { host, user }
     pending: null, // aguardando senha do ssh: { host, user, tries }
@@ -178,6 +179,7 @@
     if (run.levelId !== lvl.id) {
       run.levelId = lvl.id;
       run.cwd = "";
+      run.prevCwd = undefined;
       run.localCwd = "";
       run.wrong = 0;
       run.session = null;
@@ -507,6 +509,7 @@
     run.session = null;
     run.pending = null;
     run.cwd = "";
+    run.prevCwd = undefined;
     setPasswordMode(false);
     $("promptPrefix").textContent = getPromptLabel();
     const lvl = getLevel();
@@ -678,6 +681,7 @@
       "  curl [-I] http://<host>/<caminho>   página (ou só cabeçalhos)",
       "  ssh usuario@host   acesso remoto (exit volta)",
       "  man <comando>   manual de um comando",
+      "  <comando> --help   as opções que funcionam (ex: cut --help; Windows: findstr /?)",
       "OUTROS",
       "  pkg install <tree|xxd|nano|vim> | os <all|win|linux|mac|other>",
       `  fullscreen | imersivo | ${w ? "cls" : "clear"}`,
@@ -730,11 +734,12 @@
   }
 
   // Uma linha de ls -l: permissões, tamanho, nome (e destino, se for link)
-  function longRow(lvl, name, v, isDir) {
-    if (isDir) return `drwxr-xr-x  ${"0".padStart(7)}  ${name}/`;
-    if (isObj(v) && v.link) return `lrwxrwxrwx  ${String(v.link.length).padStart(7)}  ${name} -> ${v.link}`;
+  function longRow(lvl, name, v, isDir, human) {
+    const sz = (n) => (human ? humanSize(n) : String(n)).padStart(7);
+    if (isDir) return `drwxr-xr-x  ${sz(0)}  ${name}/`;
+    if (isObj(v) && v.link) return `lrwxrwxrwx  ${sz(v.link.length)}  ${name} -> ${v.link}`;
     const mode = (isObj(v) && v.mode) || "-rw-r--r--";
-    return `${mode}  ${String(entrySize(v)).padStart(7)}  ${name}`;
+    return `${mode}  ${sz(entrySize(v))}  ${name}`;
   }
 
   function treeText(lvl) {
@@ -768,10 +773,17 @@
   const isUp = (h) => h.up !== false && isReachable(h);
   const hostLabel = (h) => h.names[0];
 
-  function cmdPing(lvl, target, flags, plain) {
-    if (!target) { out("Uso: ping <host>", "line-err"); return; }
+  function cmdPing(lvl, O) {
+    const target = O.pos[0];
+    if (!target) { out("Uso: ping <host>   (-c N no Linux, -n N no Windows)", "line-err"); return; }
+    const raw = O.o.c ?? O.o.n;
+    let n = 4;
+    if (raw !== undefined) {
+      n = Number(raw);
+      if (!Number.isInteger(n) || n < 1) { out(`ping: número de pacotes inválido: '${raw}'`, "line-err"); return; }
+      n = Math.min(10, n);
+    }
     const h = resolveHost(lvl, target);
-    const n = Math.min(10, Math.max(1, parseInt(plain[1] || (flags.find((f) => /^-[cn]\d*$/.test(f)) || "").replace(/\D/g, ""), 10) || 4));
     if (!h) { out(`ping: ${target}: Nome ou serviço desconhecido`, "line-err"); return; }
     const win = isWinStyle() && !run.session;
     const lines = [win ? `Disparando ${hostLabel(h)} [${h.ip}] com 32 bytes de dados:` : `PING ${hostLabel(h)} (${h.ip}) 56(84) bytes of data.`];
@@ -791,20 +803,32 @@
   }
 
   // nslookup [-type=TXT] <nome|IP> | dig [TXT] <nome> | host [-t TXT] <nome>
+  // nslookup [-type=TXT] <nome|IP> | dig [TXT] [+short] [-x IP] <nome> | host [-t TXT] <nome>
   function cmdLookup(lvl, cmd, args) {
-    let type = "A";
+    let type = "A", short = false;
     const rest = [];
     for (let k = 0; k < args.length; k++) {
       const a = args[k];
       const m = a.match(/^-(?:type|q|query|querytype)=(\w+)$/i);
-      if (m) type = m[1].toUpperCase();
+      if (cmd === "dig" && a === "+short") short = true;
+      else if (cmd === "dig" && a === "-x") { if (args[k + 1]) rest.push(args[++k]); }
+      else if (cmd === "dig" && /^[+-]/.test(a) && a !== "-t") { out(`dig: opção não suportada no jogo: '${a}'   (use +short, -x <IP> ou o tipo: dig TXT <nome>)`, "line-err"); return; }
+      else if (m) type = m[1].toUpperCase();
       else if (a === "-t" && args[k + 1]) type = args[++k].toUpperCase();
       else if (/^(TXT|A|CNAME|MX)$/i.test(a) && cmd !== "nslookup") type = a.toUpperCase();
       else if (!a.startsWith("-")) rest.push(a);
     }
     const target = rest[0];
-    if (!target) { out("Uso: nslookup [-type=TXT] <nome ou IP>   |   dig TXT <nome>", "line-err"); return; }
+    if (!target) { out("Uso: nslookup [-type=TXT] <nome ou IP>   |   dig TXT <nome>   |   dig -x <IP>", "line-err"); return; }
     const h = resolveHost(lvl, target);
+    const isIp = /^\d+\.\d+\.\d+\.\d+$/.test(target);
+    if (short) {
+      if (!h) { out("(sem resposta)", "line-dim"); return; }
+      if (type === "TXT") { const t = h.txt || []; if (t.length) out(t.map((x) => `"${x}"`).join("\n")); else out("(sem resposta)", "line-dim"); return; }
+      if (isIp) { out(`${hostLabel(h)}.`); return; }
+      out((h.cname && h.cname.toLowerCase() === target.toLowerCase() ? `${h.names[0]}.\n` : "") + h.ip);
+      return;
+    }
     const lines = ["Servidor:  dns.cmdzero.local", "Address:   10.0.0.53", ""];
     if (!h) {
       lines.push(`** dns.cmdzero.local não encontrou ${target}: NXDOMAIN`);
@@ -818,7 +842,7 @@
       out(lines.join("\n"));
       return;
     }
-    if (/^\d+\.\d+\.\d+\.\d+$/.test(target)) {
+    if (isIp) {
       // DNS reverso: IP -> nome
       lines.push(`${target.split(".").reverse().join(".")}.in-addr.arpa\tnome = ${hostLabel(h)}.`);
       out(lines.join("\n"));
@@ -847,27 +871,71 @@
     out(lines.join("\n"));
   }
 
-  function cmdNetstat(lvl) {
-    const conns = (lvl.net && lvl.net.conns) || [
+  function cmdNetstat(lvl, O) {
+    const o = (O && O.o) || {};
+    let conns = (lvl.net && lvl.net.conns) || [
       { proto: "tcp", local: "0.0.0.0:22", remote: "0.0.0.0:*", state: "LISTEN" },
       { proto: "tcp", local: `${localIp(lvl)}:22`, remote: "10.0.0.5:51122", state: "ESTABLISHED" }
     ];
-    out(["Proto  Endereço local           Endereço externo         Estado",
-      ...conns.map((c) => `${c.proto.padEnd(6)} ${c.local.padEnd(24)} ${c.remote.padEnd(24)} ${c.state}`)].join("\n"));
+    if (o.l) conns = conns.filter((c) => c.state === "LISTEN");
+    if (o.t && !o.u) conns = conns.filter((c) => c.proto.startsWith("tcp"));
+    if (o.u && !o.t) conns = conns.filter((c) => c.proto.startsWith("udp"));
+    const showPid = o.p || o.o;
+    // processo dono da porta local: o serviço conhecido daquela porta, se estiver rodando
+    const SVC = { 22: "sshd", 80: "nginx", 443: "nginx", 53: "named" };
+    const pidOf = (c) => {
+      const svc = SVC[c.local.split(":").pop()];
+      const p = svc && curProcs(lvl).find((x) => x.cmd.includes(svc));
+      return p ? (o.o ? String(p.pid) : `${p.pid}/${svc}`) : "-";
+    };
+    if (!conns.length) { out("(nenhuma conexão com esse filtro)", "line-dim"); return; }
+    out([`Proto  Endereço local           Endereço externo         Estado${showPid ? "        " + (o.o ? "PID" : "PID/Programa") : ""}`,
+      ...conns.map((c) => `${c.proto.padEnd(6)} ${c.local.padEnd(24)} ${c.remote.padEnd(24)} ${showPid ? c.state.padEnd(13) + " " + pidOf(c) : c.state}`)].join("\n"));
   }
 
   // MAC estável derivado do IP, para máquinas sem MAC definido
   const macOf = (h) => h.mac || h.ip.split(".").map((n) => (Number(n) * 37 + 11) % 256).concat([0x5c, 0x1a]).map((n) => n.toString(16).padStart(2, "0")).join(":");
 
-  function cmdNmap(lvl, target) {
-    if (!target) { out("Uso: nmap <host>", "line-err"); return; }
+  // -p: "22,80", "1-1000", "-" (todas)
+  function parsePorts(spec) {
+    if (spec === "-") return { test: () => true, list: null };
+    const parts = String(spec).split(",");
+    const ranges = [];
+    for (const p of parts) {
+      const m = p.match(/^(\d+)(?:-(\d+))?$/);
+      if (!m) return null;
+      const a = +m[1], b = m[2] ? +m[2] : a;
+      if (a < 1 || b > 65535 || b < a) return null;
+      ranges.push([a, b]);
+    }
+    const list = ranges.every(([a, b]) => a === b) ? ranges.map(([a]) => a) : null;
+    return { test: (x) => ranges.some(([a, b]) => x >= a && x <= b), list };
+  }
+  function cmdNmap(lvl, O) {
+    const target = O.pos[0];
+    if (!target) { out("Uso: nmap [-p portas] [-sV] <host>", "line-err"); return; }
+    let sel = null;
+    if (O.o.p !== undefined) {
+      sel = parsePorts(O.o.p);
+      if (!sel) { out(`nmap: lista de portas inválida: '${O.o.p}'   (ex: -p 22,80   -p 1-1000   -p-)`, "line-err"); return; }
+    }
     const h = resolveHost(lvl, target);
     if (!h) { out(`Falha ao resolver "${target}".`, "line-err"); return; }
     const head = `Nmap scan report for ${hostLabel(h)} (${h.ip})`;
     if (!isUp(h)) { out(`${head}\nNote: Host parece estar desligado ou inacessível desta rede.`, "line-warn"); return; }
-    const ports = Object.keys(h.ports || {}).map(Number).sort((a, b) => a - b);
-    if (!ports.length) { out(`${head}\nTodas as 1000 portas verificadas estão fechadas.`); return; }
-    out([head, "PORTA       ESTADO  SERVIÇO", ...ports.map((p) => `${(p + "/tcp").padEnd(11)} open    ${h.ports[p].svc}`)].join("\n"));
+    const open = h.ports || {};
+    const ver = (p) => (O.o.sV ? "  " + String((open[p] && (open[p].banner || "").split("\n")[0]) || "").trim() : "");
+    let ports = Object.keys(open).map(Number).sort((a, b) => a - b);
+    let rows;
+    if (sel && sel.list) {
+      // portas pedidas uma a uma: mostra também as fechadas
+      rows = sel.list.map((p) => (open[p] ? `${(p + "/tcp").padEnd(11)} open    ${open[p].svc}${ver(p)}` : `${(p + "/tcp").padEnd(11)} closed  desconhecido`));
+    } else {
+      if (sel) ports = ports.filter(sel.test);
+      if (!ports.length) { out(`${head}\nTodas as portas verificadas estão fechadas.`); return; }
+      rows = ports.map((p) => `${(p + "/tcp").padEnd(11)} open    ${open[p].svc}${ver(p)}`);
+    }
+    out([head, `PORTA       ESTADO  SERVIÇO${O.o.sV ? "  VERSÃO" : ""}`, ...rows].join("\n"));
   }
 
   function cmdConnect(lvl, target, port) {
@@ -880,8 +948,11 @@
     out(`Conectado a ${hostLabel(h)} (${h.ip}) porta ${port}.\n${p.banner || ""}\nConexão encerrada pelo servidor.`);
   }
 
-  function cmdCurl(lvl, url, isWget, headOnly, withHead) {
-    if (!url) { out(`Uso: ${isWget ? "wget" : "curl"} http://<host>/<caminho>`, "line-err"); return; }
+  function cmdCurl(lvl, O, isWget) {
+    const o = O.o;
+    const url = O.pos[0];
+    const tool = isWget ? "wget" : "curl";
+    if (!url) { out(`Uso: ${tool} http://<host>/<caminho>   (${tool} --help)`, "line-err"); return; }
     const m = String(url).match(/^(?:https?:\/\/)?([^/:]+)(?::(\d+))?(\/.*)?$/i);
     if (!m) { out(`curl: (3) URL inválida: ${url}`, "line-err"); return; }
     const h = resolveHost(lvl, m[1]);
@@ -892,13 +963,19 @@
     const pages = h.http || {};
     const key = Object.keys(pages).find((k) => k.toLowerCase() === path.toLowerCase());
     const body = key ? pages[key] : "<html><h1>404 Not Found</h1></html>";
-    if (headOnly || withHead) {
-      const hk = h.headers && Object.keys(h.headers).find((k) => k.toLowerCase() === path.toLowerCase());
-      const hd = Object.assign({ Server: "nginx", "Content-Type": "text/html; charset=utf-8", "Content-Length": String(body.length) }, hk ? h.headers[hk] : {});
-      out([`HTTP/1.1 ${key ? "200 OK" : "404 Not Found"}`, ...Object.entries(hd).map(([k, v]) => `${k}: ${v}`)].join("\n"));
-      if (headOnly) return;
+    const status = key ? "200 OK" : "404 Not Found";
+    const hk = h.headers && Object.keys(h.headers).find((k) => k.toLowerCase() === path.toLowerCase());
+    const hd = Object.assign({ Server: "nginx", "Content-Type": "text/html; charset=utf-8", "Content-Length": String(body.length) }, hk ? h.headers[hk] : {});
+    const headLines = [`HTTP/1.1 ${status}`, ...Object.entries(hd).map(([k, v]) => `${k}: ${v}`)];
+    if (o.v) {
+      out([`*   Trying ${h.ip}:${port}...`, `* Connected to ${m[1]} (${h.ip}) port ${port}`, `> ${o.I ? "HEAD" : "GET"} ${path} HTTP/1.1`, `> Host: ${m[1]}`, "> User-Agent: curl/8.5.0", ">",
+        ...headLines.map((l) => "< " + l), "<"].join("\n"), "line-dim");
     }
-    if (isWget) out(`--> GET ${path} ... ${key ? "200 OK" : "404 Not Found"}`, "line-dim");
+    if (o.I || o.i) {
+      out(headLines.join("\n"));
+      if (o.I) return;
+    }
+    if (isWget && !o.q) out(`--> GET ${path} ... ${status}`, "line-dim");
     out(body, key ? "line-out" : "line-warn");
   }
 
@@ -924,6 +1001,7 @@
       setPasswordMode(false);
       run.localCwd = run.cwd;
       run.cwd = "";
+      run.prevCwd = undefined;
       run.session = { host: p.host, user: p.user };
       appendLine(`Bem-vindo a ${hostLabel(p.host)} (${p.host.ip}). Você está num servidor remoto; 'exit' volta para sua máquina.`, "line-ok");
       SFX.coin();
@@ -1111,80 +1189,50 @@
   const globRe = (pat, ci) => new RegExp("^" + String(pat).replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$", ci ? "i" : "");
 
   function expandSet(s) {
-    return String(s).replace(/(.)-(.)/g, (m, a, b) => {
-      let r = "";
-      for (let c = a.charCodeAt(0); c <= b.charCodeAt(0); c++) r += String.fromCharCode(c);
-      return r;
-    });
-  }
-
-  function cmdTr(lvl, args) {
-    const del = args[0] === "-d";
-    const sets = args.filter((a) => a !== "-d");
-    const usage = () => out("Uso: tr 'ABC' 'XYZ' (troca A→X, B→Y, C→Z) | tr -d 'abc' (apaga). Use depois de um | ou com um arquivo no fim.", "line-err");
-    if (!sets[0] || (!del && !sets[1])) { usage(); return; }
-    const s1 = expandSet(sets[0]);
-    const s2 = del ? "" : expandSet(sets[1]);
-    const src = sourceText(lvl, "tr", sets[del ? 1 : 2] || "");
-    if (src === null) return;
-    out(src.split("").map((c) => {
-      const k = s1.indexOf(c);
-      if (k < 0) return c;
-      return del ? "" : s2[Math.min(k, s2.length - 1)];
-    }).join(""));
-  }
-
-  function cmdSed(lvl, args) {
-    const quiet = args.includes("-n");
-    const rest = args.filter((a) => a !== "-n" && a !== "-e" && a !== "-E");
-    const expr = rest[0] || "";
-    const usage = () => out("Uso: sed 's/velho/novo/g' <arquivo> | sed -n '5p' <arquivo> | sed '3d' <arquivo>", "line-err");
-    if (!expr) { usage(); return; }
-    const src = sourceText(lvl, "sed", rest[1] || "");
-    if (src === null) return;
-    const lines = src.split("\n");
-    let m;
-    if ((m = expr.match(/^(\d+)(?:,(\d+))?([pd])$/))) {
-      const a = +m[1], b = +(m[2] || m[1]);
-      const inRange = (k) => k + 1 >= a && k + 1 <= b;
-      if (m[3] === "p") out(lines.flatMap((l, k) => (inRange(k) ? (quiet ? [l] : [l, l]) : quiet ? [] : [l])).join("\n"));
-      else out(lines.filter((_, k) => !inRange(k)).join("\n"));
-      return;
-    }
-    if (expr[0] === "s" && expr.length > 3) {
-      const parts = expr.slice(2).split(expr[1]);
-      if (parts.length !== 3) { usage(); return; }
-      const [pat, rep, fl] = parts;
-      let re;
-      try {
-        re = new RegExp(pat, (fl.includes("g") ? "g" : "") + (fl.includes("i") || fl.includes("I") ? "i" : ""));
-      } catch (e) {
-        out(`sed: expressão inválida: ${pat}`, "line-err");
-        return;
-      }
-      const repJs = rep.replace(/\$/g, "$$$$").replace(/\\(\d)/g, "$$$1").replace(/(^|[^\\])&/g, "$1$$&").replace(/\\&/g, "&");
-      const res = [];
-      lines.forEach((l) => {
-        const changed = l.replace(re, repJs);
-        if (!quiet) res.push(changed);
-        else if (fl.includes("p") && changed !== l) res.push(changed);
+    const CL = { upper: "A-Z", lower: "a-z", digit: "0-9", alpha: "a-zA-Z", alnum: "a-zA-Z0-9", space: " \t\n" };
+    return String(s)
+      .replace(/\[:(\w+):\]/g, (m, n) => CL[n] ?? m)
+      .replace(/\\n/g, "\n")
+      .replace(/\\t/g, "\t")
+      .replace(/(.)-(.)/g, (m, a, b) => {
+        let r = "";
+        for (let c = a.charCodeAt(0); c <= b.charCodeAt(0); c++) r += String.fromCharCode(c);
+        return r;
       });
-      out(res.join("\n"));
+  }
+
+  function cmdTr(lvl, O) {
+    const o = O.o;
+    const pos = O.pos.slice();
+    const need = o.d ? (o.s ? 2 : 1) : o.s ? 1 : 2;
+    let file = "";
+    // arquivo no fim (o tr real só lê do pipe; aqui também aceita um arquivo)
+    if (pos.length > need && readFile(lvl, cleanArg(pos[pos.length - 1])) !== null) file = pos.pop();
+    if (!pos.length || pos.length < need) {
+      out("Uso: tr 'ABC' 'XYZ' (troca A→X, B→Y, C→Z) | tr -d 'abc' (apaga) | tr -s ' ' (junta repetidos). Use depois de um | ou com um arquivo no fim.", "line-err");
       return;
     }
-    usage();
+    const s1 = expandSet(pos[0]);
+    const s2 = pos[1] !== undefined ? expandSet(pos[1]) : "";
+    const src = sourceText(lvl, "tr", file);
+    if (src === null) return;
+    let r = Array.from(src);
+    if (o.d) r = r.filter((c) => !s1.includes(c));
+    else if (pos.length > 1) r = r.map((c) => { const k = s1.indexOf(c); return k < 0 ? c : s2[Math.min(k, s2.length - 1)]; });
+    if (o.s) {
+      const sq = pos.length > 1 ? s2 : s1;
+      r = r.filter((c, k) => !(k > 0 && c === r[k - 1] && sq.includes(c)));
+    }
+    out(r.join(""));
   }
+
 
   // awk (subconjunto): [padrão] { comandos } [END { comandos }]
   // padrões: /regex/, $N ~ /regex/, $N == "x" (e != > < >= <=). comandos: print, x += expr, x++, x = expr
-  function cmdAwk(lvl, args) {
-    let fsep = null, prog = null, file = "";
-    for (let k = 0; k < args.length; k++) {
-      const a = args[k];
-      if (a.startsWith("-F")) fsep = a.length > 2 ? a.slice(2) : args[++k];
-      else if (prog === null) prog = a;
-      else file = a;
-    }
+  function cmdAwk(lvl, O) {
+    const fsep = O.o.F !== undefined ? String(O.o.F).replace(/\\t/g, "\t") : null;
+    const prog = O.pos[0] ?? null;
+    const file = O.pos[1] || "";
     const usage = () => out("Uso: awk '{print $2}' arq | awk -F, '{print $1}' arq | awk '$2==\"X\" {s+=$3} END {print s}' arq", "line-err");
     if (!prog) { usage(); return; }
     let parsed;
@@ -1350,7 +1398,10 @@
     if (!v) { fileNotFound(lvl, file); return; }
     if (!isObj(v) || !v.tar) { out(`tar: ${file}: não parece um arquivo tar`, "line-err"); return; }
     const names = Object.keys(v.tar);
-    if (letters.includes("t")) { out(names.join("\n")); return; }
+    if (letters.includes("t")) {
+      out(letters.includes("v") ? names.map((n) => `${(isObj(v.tar[n]) && v.tar[n].mode) || "-rw-r--r--"} op/op ${String(entrySize(v.tar[n])).padStart(7)} 2026-11-30 03:00 ${n}`).join("\n") : names.join("\n"));
+      return;
+    }
     const files = curFiles(lvl);
     const pre = run.cwd ? run.cwd + "/" : "";
     names.forEach((n) => (files[pre + n] = v.tar[n]));
@@ -1359,20 +1410,25 @@
     refreshPromptAndChips();
   }
 
-  function cmdUnzip(lvl, args) {
-    let pass = null, file = "";
-    for (let k = 0; k < args.length; k++) {
-      if (args[k] === "-P" || args[k] === "-p") pass = args[++k] ?? "";
-      else if (!args[k].startsWith("-")) file = cleanArg(args[k]);
-    }
-    if (!file) { out("Uso: unzip arquivo.zip | unzip -P <senha> arquivo.zip", "line-err"); return; }
+  function cmdUnzip(lvl, O) {
+    const o = O.o;
+    const pass = o.P !== undefined ? String(o.P) : null;
+    const file = cleanArg(O.pos[0] || "");
+    if (!file) { out("Uso: unzip arquivo.zip | unzip -l arquivo.zip | unzip -P <senha> arquivo.zip", "line-err"); return; }
     const v = entryOf(lvl, file);
     if (!v) { fileNotFound(lvl, file); return; }
     if (!isObj(v) || !v.zip) { out(`unzip: ${file} não é um arquivo zip`, "line-err"); return; }
     const z = v.zip;
     const names = Object.keys(z.files);
+    if (o.l) {
+      const sizes = names.map((n) => entrySize(z.files[n]));
+      out([`Archive:  ${file}`, "  Length  Name", "--------  ----", ...names.map((n, k) => `${String(sizes[k]).padStart(8)}  ${n}`), "--------  ----",
+        `${String(sizes.reduce((a, b) => a + b, 0)).padStart(8)}  ${names.length} arquivo(s)`].join("\n"));
+      return;
+    }
     if (z.pass && pass === null) { out(`Archive:  ${file}\n[${file}] ${names[0]} password: (protegido; use unzip -P <senha> ${file})`, "line-warn"); return; }
     if (z.pass && pass !== z.pass) { out(`Archive:  ${file}\n   skipping: ${names[0]}  incorrect password`, "line-err"); return; }
+    if (o.p) { out(names.map((n) => entryContent(z.files[n])).join("\n")); return; }
     const files = curFiles(lvl);
     const pre = run.cwd ? run.cwd + "/" : "";
     names.forEach((n) => (files[pre + n] = z.files[n]));
@@ -1403,51 +1459,15 @@
   }
 
   // ---------- Processos ----------
-  function cmdPs(lvl, cmd, args) {
+  function cmdPs(lvl, cmd, args, O) {
+    if (cmd !== "tasklist") { cmdPsUnix(lvl, O); return; }
+    const bad = args.find((a) => /^[/-]/.test(a));
+    if (bad) { out(`ERRO: argumento/opção inválida - '${bad}'.   (tasklist não tem opções no jogo)`, "line-err"); return; }
     const procs = curProcs(lvl).slice().sort((a, b) => a.pid - b.pid);
-    const all = args.join(" ");
-    if (cmd === "tasklist") {
-      out(["Nome da imagem               PID    PPID   CPU%  Usuário", "========================= ====== ====== ===== ========",
-        ...procs.map((p) => `${p.cmd.split(" ")[0].split("/").pop().padEnd(25)} ${String(p.pid).padStart(6)} ${String(p.ppid).padStart(6)} ${p.cpu.toFixed(1).padStart(5)} ${p.user}`)].join("\n"));
-      return;
-    }
-    if (/(^|\s)-\w*f/.test(all)) {
-      out(["UID        PID   PPID  C CMD", ...procs.map((p) => `${p.user.padEnd(8)} ${String(p.pid).padStart(5)} ${String(p.ppid).padStart(6)}  ${Math.round(p.cpu)} ${p.cmd}`)].join("\n"));
-      return;
-    }
-    out(["USER       PID %CPU COMMAND", ...procs.map((p) => `${p.user.padEnd(8)} ${String(p.pid).padStart(5)} ${p.cpu.toFixed(1).padStart(4)} ${p.cmd}`)].join("\n"));
+    out(["Nome da imagem               PID    PPID   CPU%  Usuário", "========================= ====== ====== ===== ========",
+      ...procs.map((p) => `${imageOf(p).padEnd(25)} ${String(p.pid).padStart(6)} ${String(p.ppid).padStart(6)} ${p.cpu.toFixed(1).padStart(5)} ${p.user}`)].join("\n"));
   }
 
-  function cmdKill(lvl, cmd, args) {
-    let pid;
-    if (cmd === "taskkill") {
-      const k = args.findIndex((a) => /^\/pid$/i.test(a));
-      pid = parseInt(args[k + 1], 10);
-    } else pid = parseInt(args.filter((a) => !/^-/.test(a))[0], 10);
-    if (isNaN(pid)) { out(cmd === "taskkill" ? "Uso: taskkill /PID <número> [/F]" : "Uso: kill <PID>   (veja o PID com ps aux)", "line-err"); return; }
-    const procs = curProcs(lvl);
-    const p = procs.find((x) => x.pid === pid);
-    if (!p) { out(cmd === "taskkill" ? `ERRO: o processo "${pid}" não foi encontrado.` : `kill: (${pid}) - Processo inexistente`, "line-err"); return; }
-    if (p.pid === 1) { out(`${cmd}: (1) - Operação não permitida`, "line-err"); return; }
-    procs.splice(procs.indexOf(p), 1);
-    if (cmd === "taskkill") out(`ÊXITO: o processo com PID ${pid} foi finalizado.`, "line-ok");
-    // o pai recria o filho com outro PID
-    if (p.respawn && procs.some((x) => x.pid === p.ppid)) procs.push({ ...p, pid: p.pid + 17 + procs.length * 3 });
-    if (p.onKill) {
-      if (p.onKill.children) {
-        const dead = new Set([p.pid]);
-        let changed = true;
-        while (changed) {
-          changed = false;
-          procs.slice().forEach((x) => { if (dead.has(x.ppid) && !dead.has(x.pid)) { dead.add(x.pid); procs.splice(procs.indexOf(x), 1); changed = true; } });
-        }
-      }
-      const files = curFiles(lvl);
-      Object.entries(p.onKill.files || {}).forEach(([k, v]) => (files[k] = v));
-      out(`[sistema] ${p.onKill.msg}`, "line-ok");
-      refreshPromptAndChips();
-    }
-  }
 
   // ---------- Análise de arquivos ----------
   function fileTypeOf(lvl, name) {
@@ -1464,28 +1484,36 @@
     return c.length ? "ASCII text" : "empty";
   }
 
-  function cmdDu(lvl, flags, plain) {
-    const human = flags.some((f) => /^-[a-z]*h/.test(f));
-    const summary = flags.some((f) => /^-[a-z]*s/.test(f));
+  function cmdDu(lvl, O) {
+    const o = O.o;
     const kb = (bytes) => Math.max(1, Math.ceil(bytes / 1024));
-    const fmt = (k) => (human ? (k >= 1024 ? (k / 1024).toFixed(1) + "M" : k + "K") : String(k));
+    const fmt = (k) => (o.h ? (k >= 1024 ? (k / 1024).toFixed(1) + "M" : k + "K") : String(k));
     const files = curFiles(lvl);
-    const sizeOfDir = (dir) => {
-      const base = dir ? dir.toLowerCase() + "/" : "";
-      return fileKeys(lvl).filter((k) => k.toLowerCase().startsWith(base)).reduce((a, k) => a + kb(entrySize(files[k])), 0);
-    };
-    let targets = plain.length ? expandAll(lvl, plain) : null;
-    if (!targets) {
-      const subdirs = dirEntries(lvl, run.cwd).filter((e) => e.dir).map((e) => e.name);
-      targets = summary ? ["."] : [...subdirs, "."];
-    }
     const rows = [];
-    for (const t of targets) {
+    // percorre a pasta: arquivos (com -a) e subpastas aparecem antes da pasta que os contém
+    const walk = (dir, label, show) => {
+      let total = 0;
+      dirEntries(lvl, dir).forEach((e) => {
+        const path = dir ? `${dir}/${e.name}` : e.name;
+        const lab = `${label}/${e.name}`;
+        if (e.dir) total += walk(path, lab, show);
+        else {
+          const k = kb(entrySize(files[e.key]));
+          total += k;
+          if (show && o.a) rows.push(`${fmt(k)}\t${lab}`);
+        }
+      });
+      if (show) rows.push(`${fmt(total)}\t${label}`);
+      return total;
+    };
+    for (const t of O.pos.length ? expandAll(lvl, O.pos) : ["."]) {
       const fk = findFile(lvl, t);
       if (fk) { rows.push(`${fmt(kb(entrySize(files[fk])))}\t${t}`); continue; }
       const d = findDir(lvl, t);
       if (d === null) { out(`du: não foi possível acessar '${t}': Arquivo ou diretório inexistente`, "line-err"); continue; }
-      rows.push(`${fmt(sizeOfDir(d))}\t${t}`);
+      const label = t.replace(/\/$/, "") || t;
+      if (o.s) rows.push(`${fmt(walk(d, label, false))}\t${label}`);
+      else walk(d, label, true);
     }
     if (rows.length) out(rows.join("\n"));
   }
@@ -1508,31 +1536,621 @@
   }
 
   // date: data fixa do jogo; -d @N converte tempo Unix; -d "AAAA-MM-DD HH:MM:SS" +%s faz o contrário (UTC)
-  function cmdDate(args) {
+  // date: data fixa do jogo; -d @N converte tempo Unix; -d "AAAA-MM-DD HH:MM:SS" +%s faz o contrário (UTC)
+  function cmdDate(O) {
     let ts = Date.UTC(2026, 10, 30, 12, 0, 0) / 1000;
-    const k = args.findIndex((a) => a === "-d" || a === "--date");
-    const val = k >= 0 ? args[k + 1] : (args.find((a) => a.startsWith("--date=")) || "").slice(7);
-    if (val) {
-      if (val.startsWith("@")) ts = Number(val.slice(1));
+    const val = O.o.d;
+    if (val !== undefined) {
+      if (String(val).startsWith("@")) ts = Number(val.slice(1));
       else {
-        const m = val.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/);
+        const m = String(val).match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2})(?::(\d{2}))?)?/);
         ts = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +(m[4] || 0), +(m[5] || 0), +(m[6] || 0)) / 1000 : NaN;
       }
       if (!isFinite(ts)) { out(`date: data inválida '${val}'   (ex: date -d @1764471462 ou date -d "2026-11-30 03:17:42" +%s)`, "line-err"); return; }
     }
-    if (args.includes("+%s")) out(String(ts));
+    const extra = O.pos.find((p) => !p.startsWith("+"));
+    if (extra) { out(`date: operando extra '${extra}'   (para converter use date -d "${extra}")`, "line-err"); return; }
+    const fmt = O.pos.find((p) => p.startsWith("+"));
+    if (fmt) out(strftime(fmt.slice(1), ts));
     else out(new Date(ts * 1000).toUTCString().replace("GMT", "UTC"));
   }
 
-  // Manual: verbetes da fase atual (help) ou de um comando (man <cmd>)
+  // Manual: verbetes da fase atual (help) ou de um comando (man <cmd>), com as opções que funcionam
   const phaseManual = (lvl) => (lvl.learn || []).map((c) => LV.MANUAL[c]).filter(Boolean);
   function cmdMan(word) {
     const w = String(word || "").toLowerCase();
     if (!w) { out("Uso: man <comando>   (ex: man grep). 'help' mostra o manual da fase atual.", "line-err"); return; }
     const re = new RegExp(`(^|[^a-z])${w.replace(/[^a-z0-9-]/g, "")}([^a-z]|$)`, "i");
     const hits = Object.values(LV.MANUAL).filter((t) => re.test(t));
-    out(hits.length ? hits.join("\n") : `Sem manual para '${word}'. Digite help para ver todos os comandos.`, hits.length ? "line-out" : "line-warn");
+    const opts = OPTS[w] && OPTS[w].doc.length ? optHelp(w) : "";
+    if (!hits.length && !opts) { out(`Sem manual para '${word}'. Digite help para ver todos os comandos.`, "line-warn"); return; }
+    out([...hits, opts].filter(Boolean).join("\n"));
   }
+
+  // ===================== Opções dos comandos =====================
+  // Cada comando lista as opções que funcionam no jogo. Opção fora da lista dá erro, como no
+  // terminal real, em vez de ser ignorada sem aviso. s: opções sem valor; v: opções que recebem
+  // valor; num: "-5" vale como -<num> 5; long: --nome -> letra; words: tokens inteiros (-sV);
+  // win: /x do Windows -> letra; custom: o próprio comando lê as opções; doc: texto do --help.
+  const NO_OPTS = { doc: [] };
+  const OPTS = {
+    ls: { s: "alhR1S", long: { all: "a", "human-readable": "h", recursive: "R" }, doc: [
+      "-a  mostra também os ocultos (nomes que começam com .)", "-l  formato longo: permissões, tamanho e destino de links",
+      "-h  tamanhos legíveis com -l (1.5K, 2.0M)", "-R  entra em todas as subpastas", "-S  do maior para o menor", "-1  um nome por linha"] },
+    cat: { s: "n", long: { number: "n" }, doc: ["-n  numera as linhas"] },
+    grep: { s: "ivncEFowxlrR", v: "ABCm", long: { "ignore-case": "i", "invert-match": "v", "line-number": "n", count: "c", "only-matching": "o", "word-regexp": "w", "line-regexp": "x", "files-with-matches": "l", recursive: "r", "max-count": "m", "fixed-strings": "F", "extended-regexp": "E" }, doc: [
+      "-i  ignora maiúsculas/minúsculas", "-v  mostra as linhas que NÃO casam", "-n  número da linha", "-c  só conta as linhas",
+      "-E  regex estendida: + ? | ( ) {n}", "-F  texto literal (. e * não são especiais)", "-o  mostra só o trecho que casou", "-w  só palavra inteira",
+      "-x  só se for a linha inteira", "-l  só o nome dos arquivos que casam", "-r  procura em todas as subpastas", "-A N / -B N / -C N  N linhas depois / antes / em volta",
+      "-m N  para depois de N linhas", "sem -E: ^ início, $ fim, . qualquer caractere, [abc] um deles, * repete o anterior"] },
+    head: { v: "n", num: "n", long: { lines: "n" }, doc: ["-n N  as N primeiras linhas (ou só -N)", "-n -N  tudo menos as N últimas"] },
+    tail: { v: "n", s: "f", num: "n", long: { lines: "n", follow: "f" }, doc: ["-n N  as N últimas linhas (ou só -N)", "-n +N  da linha N até o fim", "-f  seguir o arquivo (aqui os arquivos não crescem)"] },
+    wc: { s: "lwcm", long: { lines: "l", words: "w", bytes: "c", chars: "m" }, doc: ["-l linhas   -w palavras   -c caracteres", "com vários arquivos mostra cada um e o total"] },
+    sort: { s: "nru", v: "kt", win: { "/r": "r" }, long: { "numeric-sort": "n", reverse: "r", unique: "u", key: "k", "field-separator": "t" }, doc: [
+      "-n  ordem numérica", "-r  ordem inversa (Windows: /r)", "-u  remove as repetidas", "-k N  pela coluna N (-k2,2 só a coluna 2; -k2n numérica)", "-t C  colunas separadas por C (ex: -t,)"] },
+    uniq: { s: "cdu", long: { count: "c", repeated: "d", unique: "u" }, doc: ["-c  conta as repetições", "-d  só as repetidas", "-u  só as que aparecem uma vez", "só junta linhas iguais vizinhas: use sort antes"] },
+    cut: { v: "dfc", long: { delimiter: "d", fields: "f", characters: "c" }, doc: ["-d C  separador das colunas (padrão: tab)", "-f LISTA  colunas: 2   1,3   2-4   3-", "-c LISTA  caracteres por posição: -c1   -c1-5   -c3-"] },
+    tr: { s: "ds", long: { delete: "d", "squeeze-repeats": "s" }, doc: ["tr 'abc' 'xyz'  troca a→x, b→y, c→z", "-d  apaga os caracteres do conjunto", "-s  junta repetidos (tr -s ' ' junta espaços)", "faixas a-z e classes [:upper:] [:lower:] [:digit:] [:alpha:] [:alnum:] [:space:]"] },
+    sed: { s: "nEr", v: "e", long: { quiet: "n", silent: "n", expression: "e", "regexp-extended": "E" }, doc: [
+      "s/velho/novo/g  troca (g = todas; i = ignora maiúsculas)", "-n '5p'  só a linha 5    -n '$p'  só a última", "-n '/padrão/p'  só as linhas que casam",
+      "'3d'  '/padrão/d'  apaga linhas", "'2,5p'  faixa de linhas", "-E  regex estendida", "-e  vários comandos: sed -e 's/a/b/' -e '3d'"] },
+    awk: { v: "F", long: { "field-separator": "F" }, doc: ["-F C  separador das colunas", "'{print $2}'   '$3 > 10'   '/regex/ {n++} END {print n}'"] },
+    base64: { s: "d", long: { decode: "d" }, doc: ["-d  decodifica (sem -d, codifica)"] },
+    b64: { s: "d", long: { decode: "d" }, doc: ["b64 <texto>  decodifica Base64"] },
+    unzip: { s: "lp", v: "P", doc: ["-l  lista o conteúdo (não pede senha)", "-p  mostra o conteúdo na tela, sem extrair", "-P SENHA  senha do zip"] },
+    tar: { custom: true, doc: ["-tf arq.tar.gz  lista   -tvf  lista com permissões e tamanhos", "-xf arq.tar.gz  extrai   -xvf  extrai mostrando os nomes"] },
+    strings: { v: "n", num: "n", long: { bytes: "n" }, doc: ["-n N  só textos com pelo menos N caracteres (padrão 4); também -N"] },
+    du: { s: "hsa", long: { "human-readable": "h", summarize: "s", all: "a" }, doc: ["-s  só o total", "-h  tamanhos legíveis (K, M)", "-a  mostra também cada arquivo"] },
+    which: { s: "a", doc: ["-a  todos os que existem no PATH, não só o primeiro"] },
+    crontab: { s: "l", doc: ["-l  lista as tarefas agendadas"] },
+    date: { s: "u", v: "d", long: { date: "d", utc: "u" }, doc: ["-d @N  tempo Unix → data", "-d \"AAAA-MM-DD HH:MM:SS\" +%s  data → tempo Unix", "+FORMATO  ex: +%Y-%m-%d (%Y %m %d %H %M %S %s %F %T)", "-u  UTC (o jogo já usa UTC)"] },
+    ps: { s: "efA", v: "p", long: { pid: "p" }, words: ["-aux"], doc: ["aux  todos, com usuário e %CPU", "-ef  todos, com o PID do pai (PPID)", "-p PID  só esse processo (com -f mostra o pai: ps -fp 123)"] },
+    kill: { custom: true, doc: ["kill PID  pede para encerrar", "kill -9 PID  força (também -15, -KILL, -TERM, -s KILL)"] },
+    taskkill: { custom: true, doc: ["/PID N  o processo N", "/IM nome  pelo nome (ex: /IM nota.exe)", "/F  força", "/T  junto com os processos filhos"] },
+    findstr: { custom: true, doc: ["/i  ignora maiúsculas", "/v  linhas que NÃO casam", "/n  número da linha", "/x  só a linha inteira",
+      "/r  regex (padrão): ^ $ . [A-Z] *   — não tem {n}, + nem ?", "/l  texto literal", "/c:\"frase com espaço\"  busca a frase inteira", "\"a b\" (sem /c:)  busca a OU b", "várias juntas: /in"] },
+    find: { custom: true, doc: ["Windows: find \"texto\" arq   /c conta   /v inverte   /i ignora maiúsculas   /n numera", "Unix: find [pasta] -name '*.txt'   -iname   -type f|d"] },
+    dir: { custom: true, doc: ["/a  inclui ocultos (/a:h só ocultos)", "/s /b  procura em todas as subpastas", "/q  mostra permissões e tamanhos", "/b /w  só os nomes"] },
+    ping: { v: "cn", doc: ["-c N (Linux) / -n N (Windows)  quantos pacotes"] },
+    netstat: { s: "antulpo", doc: ["-a todas   -n números (sem nomes)", "-t só TCP   -u só UDP", "-l só portas esperando conexão (LISTEN)", "-p (Linux) / -o (Windows)  mostra o processo"] },
+    ss: { s: "antulp", doc: ["-t TCP   -u UDP   -l só LISTEN   -a todas   -n números   -p processo"] },
+    nmap: { v: "p", words: ["-sV"], doc: ["-p 22,80  só essas portas   -p 1-1000  faixa   -p-  todas", "-sV  mostra a versão do serviço"] },
+    nc: { s: "v", doc: ["nc <host> <porta>  conecta e mostra o que o serviço responde", "-v  detalhado"] },
+    curl: { s: "Iisv", long: { head: "I", include: "i", silent: "s", verbose: "v" }, doc: ["-I  só o cabeçalho da resposta", "-i  cabeçalho + conteúdo", "-v  mostra o pedido e a resposta", "-s  silencioso"] },
+    wget: { s: "q", long: { quiet: "q" }, doc: ["-q  silencioso"] },
+    ssh: { v: "p", doc: ["ssh usuario@host", "-p 22  porta"] },
+    arp: { s: "an", doc: ["-a  tabela de vizinhos (IP → MAC)", "-n  sem nomes"] },
+    uname: { s: "a", doc: ["-a  tudo"] },
+    diff: NO_OPTS, readlink: NO_OPTS, file: NO_OPTS, md5sum: NO_OPTS, traceroute: NO_OPTS,
+    env: NO_OPTS, id: NO_OPTS, hostname: NO_OPTS, pwd: NO_OPTS
+  };
+  const optHelp = (cmd) => {
+    const d = (OPTS[cmd] || NO_OPTS).doc;
+    return d.length ? `Opções de ${cmd} que funcionam no jogo:\n${d.map((x) => "  " + x).join("\n")}` : `${cmd} não tem opções no jogo.`;
+  };
+
+  // Lê as opções como o getopt do Unix: -abc = -a -b -c; -n5 e -n 5; --nome e --nome=valor; -- encerra.
+  function getopt(cmd, args, spec) {
+    const o = {}, multi = {}, pos = [];
+    const set = (k, v) => { o[k] = v; (multi[k] = multi[k] || []).push(v); };
+    const sv = spec.s || "", vv = spec.v || "";
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === "--") { pos.push(...args.slice(i + 1)); break; }
+      if (spec.words && spec.words.includes(a)) { set(a.replace(/^[-+]+/, ""), true); continue; }
+      if (spec.win && spec.win[a.toLowerCase()]) { set(spec.win[a.toLowerCase()], true); continue; }
+      if (spec.num && /^-\d+$/.test(a)) { set(spec.num, a.slice(1)); continue; }
+      if (/^--[a-z]/i.test(a)) {
+        const eq = a.indexOf("=");
+        const name = (eq > 0 ? a.slice(2, eq) : a.slice(2)).toLowerCase();
+        const L = spec.long && spec.long[name];
+        if (!L) return { err: `${cmd}: opção não reconhecida '--${name}'` };
+        if (vv.includes(L)) {
+          const v = eq > 0 ? a.slice(eq + 1) : args[++i];
+          if (v === undefined) return { err: `${cmd}: a opção '--${name}' precisa de um valor` };
+          set(L, v);
+        } else set(L, true);
+        continue;
+      }
+      if (a.length > 1 && a[0] === "-") {
+        for (let j = 1; j < a.length; j++) {
+          const c = a[j];
+          if (vv.includes(c)) {
+            const v = j + 1 < a.length ? a.slice(j + 1) : args[++i];
+            if (v === undefined) return { err: `${cmd}: a opção requer um argumento -- '${c}'` };
+            set(c, v);
+            break;
+          }
+          if (!sv.includes(c)) return { err: `${cmd}: opção inválida -- '${c}'` };
+          set(c, true);
+        }
+        continue;
+      }
+      pos.push(a);
+    }
+    return { o, multi, pos };
+  }
+
+  // Opções do Windows (/x): erro claro para as que não existem no jogo
+  function winFlagsOk(cmd, flags, allowed, extra) {
+    const bad = flags.find((f) => !allowed.includes(f) && !(extra && extra(f)));
+    if (!bad) return true;
+    out(`Parâmetro inválido - ${bad}\n${optHelp(cmd)}`, "line-err");
+    return false;
+  }
+
+  const escRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  // Regex básica (grep e sed sem -E): ( ) { } | + ? são texto; \( \) \{ \} \| \+ \? são especiais
+  function breToJs(p) {
+    let r = "";
+    for (let k = 0; k < p.length; k++) {
+      const c = p[k];
+      if (c === "\\" && k + 1 < p.length) {
+        const n = p[++k];
+        r += "(){}|+?".includes(n) ? n : "\\" + n;
+      } else r += "(){}|+?".includes(c) ? "\\" + c : c;
+    }
+    return r;
+  }
+  // findstr: ^ $ . * [ ] e \< \> (começo/fim de palavra); sem { } + ? | ( )
+  const findstrRe = (p) => String(p).replace(/\\([<>])|([+?{}|()])/g, (m, b, c) => (b ? "\\b" : "\\" + c));
+  const isBinaryText = (t) => {
+    const s = String(t);
+    let odd = 0;
+    for (const ch of s) { const c = ch.charCodeAt(0); if (c > 126 || (c < 32 && c !== 10 && c !== 9 && c !== 13)) odd++; }
+    return s.length > 0 && odd > s.length * 0.1;
+  };
+  const humanSize = (n) => (n < 1024 ? String(n) : n < 1048576 ? (n / 1024).toFixed(1) + "K" : (n / 1048576).toFixed(1) + "M");
+
+  // Arquivos de onde grep/findstr leem: os indicados (com coringas), as pastas com -r, ou o pipe
+  function collectSources(lvl, cmd, pos, recursive) {
+    if (!pos.length && !recursive) {
+      if (io && io.stdin !== null) return [{ label: "(entrada)", text: io.stdin }];
+      out(`Uso: ${cmd} [opções] <padrão> <arquivo>   (ou use depois de um |)`, "line-err");
+      return null;
+    }
+    const res = [];
+    const roots = pos.length ? pos : ["."];
+    for (const raw of roots) {
+      const names = expandGlob(lvl, raw);
+      for (const name of names) {
+        const c = readFile(lvl, name);
+        if (c !== null) { res.push({ label: name, text: c }); continue; }
+        const d = findDir(lvl, name);
+        if (d !== null && recursive) {
+          const base = d ? d.toLowerCase() + "/" : "";
+          const pre = pos.length ? cleanArg(raw).replace(/\/$/, "") + "/" : "";
+          fileKeys(lvl).filter((k) => k.toLowerCase().startsWith(base)).sort().forEach((k) => {
+            const t = readFile(lvl, "/" + k);
+            if (t !== null) res.push({ label: pre + k.slice(base.length), text: t });
+          });
+          continue;
+        }
+        if (d !== null) { out(`${cmd}: ${name}: é uma pasta${cmd === "grep" ? " (use -r para procurar dentro dela)" : ""}`, "line-warn"); continue; }
+        if (roots.length === 1 && names.length === 1) { fileNotFound(lvl, name); return null; }
+        out(`${cmd}: ${name}: arquivo não encontrado`, "line-warn");
+      }
+    }
+    return res;
+  }
+
+  // Motor comum de grep e findstr
+  function searchLines(cmd, sources, p) {
+    const lines2 = [], counts = [];
+    let total = 0, caseMiss = false;
+    const test = (re, ln) => { re.lastIndex = 0; return re.test(ln); };
+    sources.forEach((s) => {
+      const lines = s.text.split("\n");
+      const hits = [];
+      for (let k = 0; k < lines.length && hits.length < p.max; k++) if (test(p.re, lines[k]) !== !!p.inv) hits.push(k);
+      if (!hits.length && !p.ci && lines.some((ln) => test(p.reCi, ln) !== !!p.inv)) caseMiss = true;
+      total += hits.length;
+      const tag = (k, sep) => (p.multi ? s.label + sep : "") + (p.n ? k + 1 + sep : "");
+      if (p.c) { counts.push((p.multi ? s.label + ":" : "") + hits.length); return; }
+      if (p.l) { if (hits.length) lines2.push(s.label); return; }
+      if (!hits.length) return;
+      if (isBinaryText(s.text)) { lines2.push(`Arquivo binário ${s.label} corresponde (use strings para ver o texto dele)`); return; }
+      if (p.only && !p.inv) {
+        hits.forEach((k) => {
+          p.re.lastIndex = 0;
+          let m;
+          while ((m = p.re.exec(lines[k]))) {
+            if (!m[0]) { p.re.lastIndex++; continue; }
+            lines2.push(tag(k, ":") + m[0]);
+          }
+        });
+        return;
+      }
+      if (p.A || p.B) {
+        const show = new Map();
+        hits.forEach((k) => {
+          for (let j = Math.max(0, k - p.B); j <= Math.min(lines.length - 1, k + p.A); j++) if (!show.has(j)) show.set(j, false);
+          show.set(k, true);
+        });
+        const ks = [...show.keys()].sort((a, b) => a - b);
+        if (lines2.length) lines2.push("--");
+        ks.forEach((k, i) => {
+          if (i && k !== ks[i - 1] + 1) lines2.push("--");
+          lines2.push(tag(k, show.get(k) ? ":" : "-") + lines[k]);
+        });
+        return;
+      }
+      hits.forEach((k) => lines2.push(tag(k, ":") + lines[k]));
+    });
+    if (p.c) { out(counts.join("\n"), "line-ok"); return; }
+    if (!lines2.length) {
+      out(caseMiss ? `(nenhuma linha encontrada — ${cmd} diferencia MAIÚSCULAS de minúsculas; tente ${p.hint})` : "(nenhuma linha encontrada)", "line-dim");
+      return;
+    }
+    out(lines2.join("\n"), "line-ok");
+    if (total > 1 && !p.l && !p.only) out(`(${total} linhas)`, "line-dim");
+  }
+
+  function cmdGrep(lvl, O) {
+    const o = O.o;
+    const pos = O.pos.slice();
+    if (!pos.length) { out("Uso: grep [opções] <padrão> [arquivos]   (grep --help lista as opções)", "line-err"); return; }
+    const term = pos.shift();
+    let src = o.F ? escRe(term) : o.E ? term : breToJs(term);
+    if (o.w) src = `(?<![A-Za-z0-9_])(?:${src})(?![A-Za-z0-9_])`;
+    if (o.x) src = `^(?:${src})$`;
+    let re, reCi;
+    try {
+      re = new RegExp(src, o.i ? "gi" : "g");
+      reCi = new RegExp(src, "gi");
+    } catch (e) {
+      out(`grep: expressão regular inválida: ${term}`, "line-err");
+      return;
+    }
+    const num = (v, flag) => {
+      if (v === undefined) return 0;
+      const n = parseInt(v, 10);
+      if (isNaN(n) || n < 0 || String(n) !== String(v)) { out(`grep: ${v}: número inválido para ${flag}`, "line-err"); return null; }
+      return n;
+    };
+    const A = num(o.A ?? o.C, o.A !== undefined ? "-A" : "-C"), B = num(o.B ?? o.C, o.B !== undefined ? "-B" : "-C");
+    const m = o.m === undefined ? Infinity : num(o.m, "-m");
+    if (A === null || B === null || m === null) return;
+    const recursive = !!(o.r || o.R);
+    const sources = collectSources(lvl, "grep", pos, recursive);
+    if (!sources) return;
+    searchLines("grep", sources, { re, reCi, inv: o.v, n: o.n, c: o.c, l: o.l, only: o.o, A, B, max: m, ci: o.i, multi: sources.length > 1 || recursive, hint: "-i" });
+  }
+
+  // findstr do Windows: regex por padrão, palavras separadas por espaço = OU, /c:"frase" = frase literal
+  function cmdFindstr(lvl, args) {
+    const o = {};
+    const words = [];
+    const bad = [];
+    for (const a of args) {
+      const m = a.match(/^\/([a-z]+)(?::([\s\S]*))?$/i);
+      if (!m || /\//.test(m[1])) { words.push(a); continue; }
+      const letters = m[1].toLowerCase();
+      for (let j = 0; j < letters.length; j++) {
+        const c = letters[j];
+        if (c === "c") {
+          if (j !== letters.length - 1 || m[2] === undefined) { bad.push("/c"); break; }
+          o.c = m[2];
+        } else if ("irlvnx".includes(c)) o[c] = true;
+        else bad.push("/" + c);
+      }
+      if (m[2] !== undefined && !letters.endsWith("c")) bad.push(a);
+    }
+    bad.forEach((b) => out(`FINDSTR: ${b} ignorado (essa opção não existe no jogo; findstr /? lista as que existem)`, "line-warn"));
+    const pats = o.c !== undefined ? [o.c] : words.length ? cleanArg(words.shift()).split(/\s+/).filter(Boolean) : [];
+    if (!pats.length) { out("Uso: findstr [/i /v /n /x /r /l] \"termo\" <arquivo>   (/c:\"frase com espaço\")", "line-err"); return; }
+    const literal = o.l || (o.c !== undefined && !o.r);
+    let src = pats.map((p) => (literal ? escRe(p) : findstrRe(p))).join("|");
+    src = o.x ? `^(?:${src})$` : `(?:${src})`;
+    let re, reCi;
+    try {
+      re = new RegExp(src, o.i ? "gi" : "g");
+      reCi = new RegExp(src, "gi");
+    } catch (e) {
+      out(`FINDSTR: expressão inválida: ${pats.join(" ")}`, "line-err");
+      return;
+    }
+    const sources = collectSources(lvl, "findstr", words, false);
+    if (!sources) return;
+    searchLines("findstr", sources, { re, reCi, inv: o.v, n: o.n, A: 0, B: 0, max: Infinity, ci: o.i, multi: sources.length > 1, hint: "/i" });
+  }
+
+  // ls do Unix
+  function cmdLs(lvl, O) {
+    const o = O.o;
+    const files = curFiles(lvl);
+    const sizeOf = (e) => (e.dir ? 0 : entrySize(files[e.key]));
+    const order = (items) => (o.S ? items.slice().sort((x, y) => sizeOf(y) - sizeOf(x) || x.name.localeCompare(y.name)) : items);
+    const fmt = (e) => (o.l ? longRow(lvl, e.name, e.dir ? null : files[e.key], e.dir, o.h) : e.name + (e.dir ? "/" : ""));
+    const join = (rows) => rows.join(o.l || o["1"] || (io && io.capture) ? "\n" : "   ");
+    const fileRows = [], dirs = [];
+    for (const t of O.pos.length ? expandAll(lvl, O.pos) : ["."]) {
+      const name = cleanArg(t);
+      const fk = findFile(lvl, name);
+      if (fk) { fileRows.push({ name, dir: false, key: fk }); continue; }
+      const d = findDir(lvl, name);
+      if (d === null) { fileNotFound(lvl, name); return; }
+      dirs.push({ label: name, dir: d });
+    }
+    const blocks = [];
+    if (fileRows.length) blocks.push(join(order(fileRows).map(fmt)));
+    const titled = dirs.length + (fileRows.length ? 1 : 0) > 1 || o.R;
+    const walk = (label, dir) => {
+      const items = order(visibleEntries(lvl, dir, o.a));
+      const body = items.length ? join(items.map(fmt)) : "";
+      blocks.push(titled ? `${label}:${body ? "\n" + body : ""}` : body);
+      if (o.R) items.filter((e) => e.dir).forEach((e) => walk(`${label}/${e.name}`, dir ? `${dir}/${e.name}` : e.name));
+    };
+    dirs.forEach((d) => walk(d.label, d.dir));
+    const text = blocks.filter((b) => b !== "").join("\n\n");
+    if (!text) { out("(vazio)", "line-dim"); return; }
+    out(text);
+  }
+
+  // cut: -f com -d (colunas) ou -c (caracteres). LISTA: 2  1,3  2-4  3-  -2
+  function cutRanges(list) {
+    const r = [];
+    for (const part of String(list).split(",")) {
+      const m = part.match(/^(\d*)(-?)(\d*)$/);
+      if (!m || (!m[1] && !m[3]) || (!m[2] && m[3])) return null;
+      const a = m[1] ? +m[1] : 1;
+      const b = m[2] ? (m[3] ? +m[3] : Infinity) : a;
+      if (a < 1 || b < a) return null;
+      r.push([a, b]);
+    }
+    return r;
+  }
+  function cmdCut(lvl, O) {
+    const o = O.o;
+    const usage = "Uso: cut -d<sep> -f<colunas> [arquivo] | cut -c<posições> [arquivo]   (ex: cut -d, -f2 dados.csv   cut -c1 poema.txt)";
+    const hasF = o.f !== undefined, hasC = o.c !== undefined;
+    if (hasF && hasC) { out("cut: use só uma lista: -f (colunas) ou -c (caracteres)", "line-err"); return; }
+    if (!hasF && !hasC) { out(`cut: diga o que cortar: -f (colunas) ou -c (caracteres)\n${usage}`, "line-err"); return; }
+    if (o.d !== undefined && hasC) { out("cut: -d só vale com -f (colunas)", "line-err"); return; }
+    const list = hasF ? o.f : o.c;
+    const ranges = cutRanges(list);
+    if (!ranges) { out(`cut: lista inválida: '${list}'   (ex: 2   1,3   2-4   3-)`, "line-err"); return; }
+    const delim = o.d ?? "\t";
+    if (delim.length !== 1) { out(`cut: o separador deve ser um único caractere (veio '${delim}')`, "line-err"); return; }
+    const want = (k) => ranges.some(([a, b]) => k >= a && k <= b);
+    const content = sourceText(lvl, "cut", O.pos[0] || "");
+    if (content === null) return;
+    out(content.split("\n").map((ln) => {
+      if (hasC) return Array.from(ln).filter((_, k) => want(k + 1)).join("");
+      if (!ln.includes(delim)) return ln;
+      return ln.split(delim).filter((_, k) => want(k + 1)).join(delim);
+    }).join("\n"));
+  }
+
+  // sed: comandos s p d q =, endereços N, $, /regex/ e faixas A,B; ! nega
+  function parseSed(s, ere) {
+    const cmds = [];
+    let i = 0;
+    const toRe = (p, fl) => new RegExp(ere ? p : breToJs(p), fl);
+    const readDelim = (d) => {
+      let r = "";
+      while (i < s.length && s[i] !== d) {
+        if (s[i] === "\\" && i + 1 < s.length) {
+          r += s[i + 1] === d ? d : s[i] + s[i + 1];
+          i += 2;
+          continue;
+        }
+        r += s[i++];
+      }
+      if (s[i] !== d) throw new Error(`expressão não terminada (falta o ${d} final)`);
+      i++;
+      return r;
+    };
+    const readAddr = () => {
+      if (/\d/.test(s[i] || "")) { let n = ""; while (/\d/.test(s[i] || "")) n += s[i++]; return { line: +n }; }
+      if (s[i] === "$") { i++; return { last: true }; }
+      if (s[i] === "/") { i++; return { re: toRe(readDelim("/"), "") }; }
+      return null;
+    };
+    while (i < s.length) {
+      while (i < s.length && /[\s;]/.test(s[i])) i++;
+      if (i >= s.length) break;
+      const c = { a1: readAddr(), a2: null, neg: false, active: false };
+      if (c.a1 && s[i] === ",") {
+        i++;
+        c.a2 = readAddr();
+        if (!c.a2) throw new Error("endereço inválido depois da vírgula");
+      }
+      while (s[i] === " ") i++;
+      if (s[i] === "!") { c.neg = true; i++; while (s[i] === " ") i++; }
+      const op = s[i++];
+      if (op === "p" || op === "d" || op === "=" || op === "q") c.op = op;
+      else if (op === "s") {
+        const d = s[i++];
+        if (!d || /[\s\\]/.test(d)) throw new Error("use s/velho/novo/");
+        const pat = readDelim(d), rep = readDelim(d);
+        let fl = "";
+        while (i < s.length && /[gpiI]/.test(s[i])) fl += s[i++];
+        c.op = "s";
+        c.re = toRe(pat, (fl.includes("g") ? "g" : "") + (/[iI]/.test(fl) ? "i" : ""));
+        c.print = fl.includes("p");
+        // \1..\9 = grupo, & = trecho inteiro, \& = & literal, \n = quebra de linha
+        c.rep = (...a) => {
+          const caps = [];
+          for (let j = 1; j < a.length && typeof a[j] !== "number"; j++) caps.push(a[j]);
+          return rep.replace(/\\(\d)|\\([\s\S])|&/g, (t, dg, e) => (dg !== undefined ? (dg === "0" ? a[0] : caps[dg - 1] ?? "") : e !== undefined ? (e === "n" ? "\n" : e) : a[0]));
+        };
+      } else throw new Error(`comando desconhecido: '${op ?? ""}'   (use s, p, d, q ou =)`);
+      cmds.push(c);
+    }
+    return cmds;
+  }
+  function sedHit(a, ln, n, last) {
+    if (a.line !== undefined) return n === a.line;
+    if (a.last) return n === last;
+    a.re.lastIndex = 0;
+    return a.re.test(ln);
+  }
+  function sedMatch(c, ln, n, last) {
+    let m;
+    if (!c.a1) m = true;
+    else if (!c.a2) m = sedHit(c.a1, ln, n, last);
+    else if (!c.active) {
+      m = sedHit(c.a1, ln, n, last);
+      if (m) c.active = !(c.a2.line !== undefined && c.a2.line <= n) && !(c.a2.last && n === last);
+    } else {
+      m = true;
+      if (sedHit(c.a2, ln, n, last)) c.active = false;
+    }
+    return c.neg ? !m : m;
+  }
+  function cmdSed(lvl, O) {
+    const o = O.o;
+    const pos = O.pos.slice();
+    const scripts = O.multi.e ? O.multi.e.slice() : pos.length ? [pos.shift()] : [];
+    if (!scripts.length) { out("Uso: sed 's/velho/novo/g' <arquivo> | sed -n '5p' <arquivo> | sed '/padrão/d' <arquivo>   (sed --help)", "line-err"); return; }
+    let cmds;
+    try {
+      cmds = parseSed(scripts.join("\n"), !!(o.E || o.r));
+    } catch (e) {
+      out(`sed: ${e.message}`, "line-err");
+      return;
+    }
+    const src = sourceText(lvl, "sed", pos[0] || "");
+    if (src === null) return;
+    const lines = src.split("\n");
+    const res = [];
+    for (let k = 0; k < lines.length; k++) {
+      let ln = lines[k];
+      let deleted = false, quit = false;
+      for (const c of cmds) {
+        if (!sedMatch(c, ln, k + 1, lines.length)) continue;
+        if (c.op === "p") res.push(ln);
+        else if (c.op === "=") res.push(String(k + 1));
+        else if (c.op === "d") { deleted = true; break; }
+        else if (c.op === "q") { quit = true; break; }
+        else {
+          c.re.lastIndex = 0;
+          const hit = c.re.test(ln);
+          c.re.lastIndex = 0;
+          if (hit) {
+            ln = ln.replace(c.re, c.rep);
+            if (c.print) res.push(ln);
+          }
+        }
+      }
+      if (!deleted && !o.n) res.push(ln);
+      if (quit) break;
+    }
+    out(res.join("\n"));
+  }
+
+  // ps: aux (BSD), -e/-ef/-A, -p PID
+  function cmdPsUnix(lvl, O) {
+    const bad = O.pos.find((w) => !/^[aux]+$/.test(w));
+    if (bad) { out(`ps: opção inválida: '${bad}'\n${optHelp("ps")}`, "line-err"); return; }
+    let procs = curProcs(lvl).slice().sort((a, b) => a.pid - b.pid);
+    if (O.o.p !== undefined) {
+      const want = String(O.o.p).split(/[,\s]+/).filter(Boolean).map((x) => Number(x));
+      if (!want.length || want.some((x) => !Number.isInteger(x))) { out(`ps: lista de PIDs inválida: '${O.o.p}'   (ex: ps -p 123)`, "line-err"); return; }
+      procs = procs.filter((p) => want.includes(p.pid));
+    }
+    const rows = O.o.f
+      ? ["UID        PID   PPID  C CMD", ...procs.map((p) => `${p.user.padEnd(8)} ${String(p.pid).padStart(5)} ${String(p.ppid).padStart(6)}  ${Math.round(p.cpu)} ${p.cmd}`)]
+      : ["USER       PID %CPU COMMAND", ...procs.map((p) => `${p.user.padEnd(8)} ${String(p.pid).padStart(5)} ${p.cpu.toFixed(1).padStart(4)} ${p.cmd}`)];
+    out(rows.join("\n"));
+    if (!procs.length) out("(nenhum processo com esse PID)", "line-dim");
+  }
+
+  const imageOf = (p) => p.cmd.split(" ")[0].split("/").pop();
+  const SIG_OK = /^(9|15|1|2|(SIG)?(KILL|TERM|HUP|INT))$/i;
+  function cmdKill(lvl, cmd, args) {
+    const procs = curProcs(lvl);
+    const targets = [];
+    let tree = false;
+    if (cmd === "taskkill") {
+      for (let k = 0; k < args.length; k++) {
+        const a = args[k].toLowerCase();
+        if (a === "/pid") {
+          const v = Number(args[++k]);
+          if (!Number.isInteger(v)) { out("Uso: taskkill /PID <número> [/F] [/T]   (veja o PID com tasklist)", "line-err"); return; }
+          targets.push(v);
+        } else if (a === "/im") {
+          const raw = String(args[++k] || "");
+          const name = raw.toLowerCase().replace(/\.exe$/, "");
+          if (!name) { out("Uso: taskkill /IM <nome> [/F]", "line-err"); return; }
+          const hit = procs.filter((p) => imageOf(p).toLowerCase().replace(/\.exe$/, "") === name);
+          if (!hit.length) { out(`ERRO: o processo "${raw}" não foi encontrado.`, "line-err"); return; }
+          targets.push(...hit.map((p) => p.pid));
+        } else if (a === "/f") { /* forçar: aqui todo encerramento já é imediato */ }
+        else if (a === "/t") tree = true;
+        else { out(`ERRO: argumento/opção inválida - '${args[k]}'.\n${optHelp("taskkill")}`, "line-err"); return; }
+      }
+      if (!targets.length) { out("Uso: taskkill /PID <número> [/F] [/T]   (ou /IM <nome>)", "line-err"); return; }
+    } else {
+      for (let k = 0; k < args.length; k++) {
+        const a = args[k];
+        if (a === "-s") {
+          if (!SIG_OK.test(args[++k] || "")) { out(`kill: ${args[k] || ""}: sinal inválido   (use -9 ou -15)`, "line-err"); return; }
+          continue;
+        }
+        if (a.startsWith("-")) {
+          if (!SIG_OK.test(a.slice(1))) { out(`kill: ${a.slice(1)}: sinal inválido   (use kill -9 PID ou kill -15 PID)`, "line-err"); return; }
+          continue;
+        }
+        if (!/^\d+$/.test(a)) { out(`kill: ${a}: os argumentos devem ser PIDs (números)   (veja o PID com ps aux)`, "line-err"); return; }
+        targets.push(Number(a));
+      }
+      if (!targets.length) { out("Uso: kill <PID>   (veja o PID com ps aux)", "line-err"); return; }
+    }
+    targets.forEach((pid) => killOne(lvl, cmd, pid, tree));
+  }
+
+  function killOne(lvl, cmd, pid, tree) {
+    const procs = curProcs(lvl);
+    const p = procs.find((x) => x.pid === pid);
+    if (!p) { out(cmd === "taskkill" ? `ERRO: o processo "${pid}" não foi encontrado.` : `kill: (${pid}) - Processo inexistente`, "line-err"); return; }
+    if (p.pid === 1) { out(`${cmd}: (1) - Operação não permitida`, "line-err"); return; }
+    if (tree) {
+      // /T: os filhos (e os filhos deles) caem primeiro, sem chance de renascer
+      const dead = new Set([pid]);
+      let changed = true;
+      while (changed) {
+        changed = false;
+        procs.forEach((x) => { if (dead.has(x.ppid) && !dead.has(x.pid)) { dead.add(x.pid); changed = true; } });
+      }
+      dead.delete(pid);
+      procs.filter((x) => dead.has(x.pid)).forEach((x) => {
+        procs.splice(procs.indexOf(x), 1);
+        out(`ÊXITO: o processo com PID ${x.pid}, filho do PID ${x.ppid}, foi finalizado.`, "line-ok");
+      });
+    }
+    procs.splice(procs.indexOf(p), 1);
+    if (cmd === "taskkill") out(`ÊXITO: o processo com PID ${pid} foi finalizado.`, "line-ok");
+    // o pai recria o filho com outro PID
+    if (p.respawn && procs.some((x) => x.pid === p.ppid)) procs.push({ ...p, pid: p.pid + 17 + procs.length * 3 });
+    if (p.onKill) {
+      if (p.onKill.children) {
+        const dead = new Set([p.pid]);
+        let changed = true;
+        while (changed) {
+          changed = false;
+          procs.slice().forEach((x) => { if (dead.has(x.ppid) && !dead.has(x.pid)) { dead.add(x.pid); procs.splice(procs.indexOf(x), 1); changed = true; } });
+        }
+      }
+      const files = curFiles(lvl);
+      Object.entries(p.onKill.files || {}).forEach(([k, v]) => (files[k] = v));
+      out(`[sistema] ${p.onKill.msg}`, "line-ok");
+      refreshPromptAndChips();
+    }
+  }
+
+  // data no formato do date +FORMATO
+  function strftime(fmt, ts) {
+    const d = new Date(ts * 1000);
+    const p2 = (n) => String(n).padStart(2, "0");
+    const map = {
+      Y: d.getUTCFullYear(), m: p2(d.getUTCMonth() + 1), d: p2(d.getUTCDate()), H: p2(d.getUTCHours()), M: p2(d.getUTCMinutes()), S: p2(d.getUTCSeconds()), s: ts,
+      F: `${d.getUTCFullYear()}-${p2(d.getUTCMonth() + 1)}-${p2(d.getUTCDate())}`, T: `${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}:${p2(d.getUTCSeconds())}`, "%": "%"
+    };
+    return fmt.replace(/%(.)/g, (m, c) => (map[c] !== undefined ? String(map[c]) : m));
+  }
+
 
   function execOne(tokens) {
     const lvl = getLevel();
@@ -1641,16 +2259,37 @@
       return;
     }
 
+    // Opções: só as que funcionam no jogo; o resto dá erro claro, como no terminal real
+    const spec = OPTS[cmd];
+    let O = null;
+    if (spec) {
+      if (args.includes("--help") || (spec.custom && args.includes("/?"))) { out(optHelp(cmd)); return; }
+      if (!spec.custom) {
+        O = getopt(cmd, args, spec);
+        if (O.err) { out(`${O.err}\n${optHelp(cmd)}`, "line-err"); return; }
+      }
+    }
+
     switch (cmd) {
       case "dir":
-      case "ls":
+        if (!winFlagsOk("dir", flags, ["/a", "/s", "/b", "/q", "/w"], (f) => /^\/a:/.test(f))) return;
         listCommand(lvl, flags, plain);
+        return;
+      case "ls":
+        cmdLs(lvl, O);
         return;
 
       case "cd": {
+        const here = () => (run.session ? `/home/${run.session.user}` : "") + "/" + run.cwd;
+        if (arg1 === "-") {
+          if (run.prevCwd === undefined) { out("cd: OLDPWD não definido (ainda não trocou de pasta)", "line-err"); return; }
+          [run.cwd, run.prevCwd] = [run.prevCwd, run.cwd];
+          out(here());
+          break;
+        }
         if (!arg1) {
           if (isWinStyle() && !run.session) out(getPromptLabel().replace(/>$/, ""));
-          else run.cwd = "";
+          else { run.prevCwd = run.cwd; run.cwd = ""; }
           break;
         }
         const d = findDir(lvl, arg1);
@@ -1659,6 +2298,7 @@
           else out(`Pasta '${arg1}' não encontrada.`, "line-err");
           return;
         }
+        run.prevCwd = run.cwd;
         run.cwd = d;
         break;
       }
@@ -1669,23 +2309,27 @@
 
       case "type":
       case "cat": {
-        if (!plain.length) {
-          if (io && io.stdin !== null) { out(io.stdin); return; }
-          out(`Uso: ${cmd} <arquivo>`, "line-err");
-          return;
-        }
-        const parts = [];
-        for (const f of expandAll(lvl, plain)) {
-          const name = cleanArg(f);
-          const content = readFile(lvl, name);
-          if (content === null) {
-            if (findDir(lvl, name) !== null) out(`'${name}' é uma pasta. Use cd ${name}.`, "line-err");
-            else fileNotFound(lvl, name);
-            return;
+        const names = O ? O.pos : plain;
+        let text;
+        if (!names.length) {
+          if (!(io && io.stdin !== null)) { out(`Uso: ${cmd} <arquivo>`, "line-err"); return; }
+          text = io.stdin;
+        } else {
+          const parts = [];
+          for (const f of expandAll(lvl, names)) {
+            const name = cleanArg(f);
+            const content = readFile(lvl, name);
+            if (content === null) {
+              if (findDir(lvl, name) !== null) out(`'${name}' é uma pasta. Use cd ${name}.`, "line-err");
+              else fileNotFound(lvl, name);
+              return;
+            }
+            parts.push(content);
           }
-          parts.push(content);
+          text = parts.join("\n");
         }
-        out(parts.join("\n"));
+        if (O && O.o.n) text = text.split("\n").map((l, k) => `${String(k + 1).padStart(6)}\t${l}`).join("\n");
+        out(text);
         return;
       }
 
@@ -1697,44 +2341,35 @@
         return;
       }
 
-      case "findstr":
       case "grep":
+        cmdGrep(lvl, O);
+        return;
+      case "findstr":
+        cmdFindstr(lvl, args);
+        return;
+
       case "find": {
-        if (cmd === "find" && isUnixFind(args)) { cmdFindFiles(lvl, args); return; }
-        if (!plain.length) {
-          out(`Uso: ${cmd === "find" ? "find /c" : cmd} <termo> [arquivo]`, "line-err");
-          return;
-        }
-        // Como no terminal de verdade: diferencia maiúsculas, a não ser com -i (/i no Windows)
-        const opt = (letter, win) => flags.some((f) => (/^-[a-z]+$/.test(f) && f.includes(letter)) || f === win);
-        const ci = opt("i", "/i");
-        const useRe = opt("e", "/r");
+        if (isUnixFind(args)) { cmdFindFiles(lvl, args); return; }
+        // find do Windows: texto literal; /c conta, /v inverte, /i ignora maiúsculas, /n numera
+        const bad = flags.find((f) => !["/c", "/v", "/i", "/n"].includes(f));
+        if (bad) { out(`FIND: formato de parâmetro incorreto: ${bad}\n${optHelp("find")}`, "line-err"); return; }
+        if (!plain.length) { out("Uso: find \"termo\" <arquivo>   (find /c \"termo\" conta as linhas)", "line-err"); return; }
+        const ci = flags.includes("/i"), invert = flags.includes("/v"), number = flags.includes("/n");
         const term = cleanArg(plain[0]);
         const fname = plain.length > 1 ? plain[plain.length - 1] : "";
         const content = sourceText(lvl, cmd, fname);
         if (content === null) return;
-        const invert = opt("v", "/v");
-        const number = opt("n", "/n");
-        let test;
-        if (useRe) {
-          let re;
-          // findstr /r é limitado como no Windows: sem {n}, + ou ? (chaves viram texto)
-          const src = cmd === "grep" ? term : term.replace(/[{}+?|()]/g, "\\$&");
-          try { re = new RegExp(src, ci ? "i" : ""); } catch (e) { out(`${cmd}: expressão regular inválida: ${term}`, "line-err"); return; }
-          test = (ln) => re.test(ln);
-        } else if (term === "" && cmd === "find") test = () => !invert; // find /v "" conta todas as linhas
-        else test = ci ? (ln) => ln.toLowerCase().includes(term.toLowerCase()) : (ln) => ln.includes(term);
+        const test = term === "" ? () => !invert : ci ? (ln) => ln.toLowerCase().includes(term.toLowerCase()) : (ln) => ln.includes(term);
         const all = content.split("\n");
         const hits = [];
-        all.forEach((ln, k) => { if (test(ln) !== invert) hits.push(number ? `${k + 1}:${ln}` : ln); });
-        const count = cmd === "find" ? flags.includes("/c") : opt("c", "--count");
-        if (count) {
-          out(cmd === "find" ? `---------- ${(fname || "ENTRADA").toUpperCase()}: ${hits.length}` : String(hits.length), "line-ok");
+        all.forEach((ln, k) => { if (test(ln) !== invert) hits.push(number ? `[${k + 1}]${ln}` : ln); });
+        if (flags.includes("/c")) {
+          out(`---------- ${(fname || "ENTRADA").toUpperCase()}: ${hits.length}`, "line-ok");
           return;
         }
         if (!hits.length) {
-          const caseMiss = !ci && !useRe && term && all.some((ln) => ln.toLowerCase().includes(term.toLowerCase()) !== invert);
-          out(caseMiss ? `(nenhuma linha encontrada — ${cmd} diferencia MAIÚSCULAS de minúsculas; tente ${cmd === "grep" ? "-i" : "/i"})` : "(nenhuma linha encontrada)", "line-dim");
+          const caseMiss = !ci && term && all.some((ln) => ln.toLowerCase().includes(term.toLowerCase()) !== invert);
+          out(caseMiss ? "(nenhuma linha encontrada — find diferencia MAIÚSCULAS de minúsculas; tente /i)" : "(nenhuma linha encontrada)", "line-dim");
           return;
         }
         out(hits.join("\n"), "line-ok");
@@ -1744,43 +2379,79 @@
 
       case "head":
       case "tail": {
-        const n = numOpt(args, "-n", 10);
-        // o número logo depois de -n não é arquivo
-        const fileArg = args.filter((x, k) => !isFlag(x) && !/^-\d+$/.test(x) && args[k - 1] !== "-n").pop() || "";
-        const content = sourceText(lvl, cmd, fileArg);
+        const raw = O.o.n !== undefined ? String(O.o.n) : "10";
+        const n = parseInt(raw, 10);
+        if (isNaN(n) || !/^[+-]?\d+$/.test(raw)) { out(`${cmd}: número de linhas inválido: '${raw}'`, "line-err"); return; }
+        const content = sourceText(lvl, cmd, O.pos[0] || "");
         if (content === null) return;
         const lines = content.split("\n");
-        out((cmd === "head" ? lines.slice(0, n) : lines.slice(-n)).join("\n"));
+        let res;
+        if (cmd === "head") res = lines.slice(0, n); // -n -2: tudo menos as 2 últimas
+        else if (raw.startsWith("+")) res = lines.slice(Math.max(0, n - 1)); // tail -n +5: da linha 5 em diante
+        else res = n === 0 ? [] : lines.slice(-Math.abs(n));
+        out(res.join("\n"));
+        if (O.o.f) out("(tail -f fica esperando linhas novas; aqui os arquivos não crescem, então ele para no fim)", "line-dim");
         return;
       }
 
       case "wc": {
-        const content = sourceText(lvl, cmd, plain[0] || "");
-        if (content === null) return;
-        const lines = content === "" ? 0 : content.split("\n").length;
-        const words = (content.match(/\S+/g) || []).length;
-        if (flags.includes("-l")) out(String(lines));
-        else if (flags.includes("-w")) out(String(words));
-        else if (flags.includes("-c") || flags.includes("-m")) out(String(content.length));
-        else out(`${lines} ${words} ${content.length}${plain[0] ? " " + plain[0] : ""}`);
+        const o = O.o;
+        const chosen = ["l", "w", "c"].filter((k) => o[k] || (k === "c" && o.m));
+        const pick = chosen.length ? chosen : ["l", "w", "c"];
+        const stat = (t) => ({ l: t === "" ? 0 : t.split("\n").length, w: (t.match(/\S+/g) || []).length, c: t.length });
+        const names = expandAll(lvl, O.pos);
+        if (names.length <= 1) {
+          const content = sourceText(lvl, cmd, names[0] || "");
+          if (content === null) return;
+          const s = stat(content);
+          out(pick.length === 1 ? String(s[pick[0]]) : pick.map((k) => s[k]).join(" ") + (names[0] ? " " + names[0] : ""));
+          return;
+        }
+        const rows = [];
+        const tot = { l: 0, w: 0, c: 0 };
+        for (const nm of names) {
+          const c = readFile(lvl, nm);
+          if (c === null) { fileNotFound(lvl, nm); return; }
+          const s = stat(c);
+          pick.forEach((k) => (tot[k] += s[k]));
+          rows.push([...pick.map((k) => s[k]), nm]);
+        }
+        rows.push([...pick.map((k) => tot[k]), "total"]);
+        const wd = pick.map((_, i) => Math.max(...rows.map((r) => String(r[i]).length)));
+        out(rows.map((r) => pick.map((_, i) => String(r[i]).padStart(wd[i])).join(" ") + " " + r[r.length - 1]).join("\n"));
         return;
       }
 
       case "sort": {
-        const content = sourceText(lvl, cmd, plain[0] || "");
+        const o = O.o;
+        const content = sourceText(lvl, cmd, O.pos[0] || "");
         if (content === null) return;
-        let lines = content.split("\n");
-        const numeric = flags.some((f) => f.startsWith("-") && f.includes("n"));
-        const reverse = flags.some((f) => (f.startsWith("-") && f.includes("r")) || f === "/r");
-        lines.sort(numeric ? (a, b) => (parseFloat(a) || 0) - (parseFloat(b) || 0) : (a, b) => a.localeCompare(b));
-        if (reverse) lines.reverse();
-        if (flags.some((f) => f.startsWith("-") && f.includes("u"))) lines = [...new Set(lines)];
-        out(lines.join("\n"));
+        const km = o.k !== undefined ? String(o.k).match(/^(\d+)([nr]*)(?:,(\d+)([nr]*))?$/) : null;
+        const kf = km ? km[2] + (km[4] || "") : ""; // letras da chave: -k2n, -k2,2nr
+        if (o.k !== undefined && (!km || +km[1] < 1)) { out(`sort: coluna inválida: '${o.k}'   (ex: sort -k2 -n   sort -t, -k3,3)`, "line-err"); return; }
+        const sep = o.t;
+        if (sep !== undefined && sep.length !== 1) { out("sort: o separador (-t) deve ser um único caractere", "line-err"); return; }
+        const numeric = o.n || kf.includes("n");
+        const dir = o.r || kf.includes("r") ? -1 : 1;
+        const key = (ln) => {
+          if (!km) return ln;
+          const f = sep !== undefined ? ln.split(sep) : ln.trim().split(/\s+/);
+          return f.slice(+km[1] - 1, km[3] ? +km[3] : f.length).join(sep ?? " ");
+        };
+        const cmp = numeric ? (x, y) => (parseFloat(x) || 0) - (parseFloat(y) || 0) : (x, y) => x.localeCompare(y);
+        let rows = content.split("\n").map((l) => ({ l, k: key(l) }));
+        rows.sort((x, y) => dir * (cmp(x.k, y.k) || (km ? x.l.localeCompare(y.l) : 0)));
+        if (o.u) {
+          const seen = new Set();
+          rows = rows.filter((x) => (seen.has(x.k) ? false : (seen.add(x.k), true)));
+        }
+        out(rows.map((x) => x.l).join("\n"));
         return;
       }
 
       case "uniq": {
-        const content = sourceText(lvl, cmd, plain[0] || "");
+        const o = O.o;
+        const content = sourceText(lvl, cmd, O.pos[0] || "");
         if (content === null) return;
         const res = [];
         content.split("\n").forEach((ln) => {
@@ -1788,36 +2459,14 @@
           if (lastRow && lastRow.line === ln) lastRow.n++;
           else res.push({ line: ln, n: 1 });
         });
-        const rows = flags.includes("-u") ? res.filter((r) => r.n === 1) : flags.includes("-d") ? res.filter((r) => r.n > 1) : res;
-        out(flags.includes("-c") ? rows.map((r) => `${String(r.n).padStart(7)} ${r.line}`).join("\n") : rows.map((r) => r.line).join("\n"));
+        const rows = o.u ? res.filter((r) => r.n === 1) : o.d ? res.filter((r) => r.n > 1) : res;
+        out(o.c ? rows.map((r) => `${String(r.n).padStart(7)} ${r.line}`).join("\n") : rows.map((r) => r.line).join("\n"));
         return;
       }
 
-      case "cut": {
-        let delim = "\t";
-        let fields = "";
-        let file = "";
-        for (let k = 0; k < args.length; k++) {
-          const a = args[k];
-          if (a.startsWith("-d")) delim = a.length > 2 ? a.slice(2) : (args[++k] ?? "\t");
-          else if (a.startsWith("-f")) fields = a.length > 2 ? a.slice(2) : (args[++k] || "");
-          else file = a;
-        }
-        if (!fields) { out("Uso: cut -d' ' -f N [arquivo]   (ex: cut -d' ' -f7 auth.log)", "line-err"); return; }
-        const want = new Set();
-        fields.split(",").forEach((f) => {
-          const [a, b] = f.split("-").map((x) => parseInt(x, 10));
-          if (isNaN(b)) want.add(a);
-          else for (let x = a; x <= b; x++) want.add(x);
-        });
-        const content = sourceText(lvl, cmd, file);
-        if (content === null) return;
-        out(content.split("\n").map((ln) => {
-          if (!ln.includes(delim)) return ln;
-          return ln.split(delim).filter((_, k) => want.has(k + 1)).join(delim);
-        }).join("\n"));
+      case "cut":
+        cmdCut(lvl, O);
         return;
-      }
 
       case "rot13": {
         const src = textOrFile(lvl, rest);
@@ -1852,8 +2501,8 @@
 
       case "base64":
       case "b64": {
-        const decode = cmd === "b64" || flags.some((f) => f === "-d" || f === "--decode");
-        const src = textOrFile(lvl, plain.join(" ")).trim();
+        const decode = cmd === "b64" || !!O.o.d;
+        const src = textOrFile(lvl, O.pos.join(" ")).trim();
         if (!src) { out("Uso: base64 -d <texto ou arquivo>", "line-err"); return; }
         if (decode) {
           try {
@@ -1920,7 +2569,7 @@
       }
 
       case "ping":
-        cmdPing(lvl, plain[0], flags, plain);
+        cmdPing(lvl, O);
         return;
 
       case "nslookup":
@@ -1930,17 +2579,17 @@
         return;
 
       case "nmap":
-        cmdNmap(lvl, plain[0]);
+        cmdNmap(lvl, O);
         return;
 
       case "nc":
       case "telnet":
-        cmdConnect(lvl, plain[0], plain[1]);
+        cmdConnect(lvl, (O ? O.pos : plain)[0], (O ? O.pos : plain)[1]); // telnet não tem opções
         return;
 
       case "curl":
       case "wget":
-        cmdCurl(lvl, plain[0], cmd === "wget", args.includes("-I") || args.includes("--head"), args.includes("-i"));
+        cmdCurl(lvl, O, cmd === "wget");
         return;
 
       case "ssh":
@@ -1956,6 +2605,7 @@
         out(`Conexão com ${hostLabel(run.session.host)} encerrada.`, "line-ok");
         run.session = null;
         run.cwd = run.localCwd;
+        run.prevCwd = undefined;
         break;
 
       case "echo": {
@@ -1963,9 +2613,9 @@
         out(args.join(" ").replace(/\$(\w+)|%(\w+)%/g, (m, a, b) => env[a || b] ?? (a ? "" : m)));
         return;
       }
-      case "tr": cmdTr(lvl, args); return;
-      case "sed": cmdSed(lvl, args); return;
-      case "awk": cmdAwk(lvl, args); return;
+      case "tr": cmdTr(lvl, O); return;
+      case "sed": cmdSed(lvl, O); return;
+      case "awk": cmdAwk(lvl, O); return;
       case "diff":
       case "fc":
         cmdDiff(lvl, cmd, plain);
@@ -1978,18 +2628,18 @@
         return;
       }
       case "tar": cmdTar(lvl, args); return;
-      case "unzip": cmdUnzip(lvl, args); return;
+      case "unzip": cmdUnzip(lvl, O); return;
       case "traceroute":
       case "tracert":
         cmdTrace(lvl, plain[0], cmd === "tracert");
         return;
       case "netstat":
       case "ss":
-        cmdNetstat(lvl);
+        cmdNetstat(lvl, O);
         return;
       case "ps":
       case "tasklist":
-        cmdPs(lvl, cmd, args);
+        cmdPs(lvl, cmd, args, O);
         return;
       case "kill":
       case "taskkill":
@@ -2002,9 +2652,11 @@
         return;
       }
       case "strings": {
-        const c = sourceText(lvl, cmd, plain[0] || "");
+        const min = O.o.n === undefined ? 4 : Number(O.o.n);
+        if (!Number.isInteger(min) || min < 1) { out(`strings: tamanho mínimo inválido: '${O.o.n}'`, "line-err"); return; }
+        const c = sourceText(lvl, cmd, O.pos[0] || "");
         if (c === null) return;
-        out((c.match(/[\x20-\x7e]{4,}/g) || []).join("\n") || "(nenhum texto legível)");
+        out((c.match(new RegExp(`[\\x20-\\x7e]{${min},}`, "g")) || []).join("\n") || "(nenhum texto legível)");
         return;
       }
       case "md5sum": {
@@ -2027,7 +2679,7 @@
         out(`Hash MD5 de ${n}:\n${LV.md5(c)}\nCertUtil: -hashfile comando concluído com êxito.`);
         return;
       }
-      case "du": cmdDu(lvl, flags, plain); return;
+      case "du": cmdDu(lvl, O); return;
       case "which":
       case "where":
         cmdWhich(lvl, cmd, plain, flags);
@@ -2036,7 +2688,7 @@
         if (!flags.includes("-l")) { out("Uso: crontab -l   (lista as tarefas agendadas)", "line-err"); return; }
         out(lvl.cron && !run.session ? lvl.cron : "no crontab for " + (run.session ? run.session.user : "op"), lvl.cron && !run.session ? "line-out" : "line-dim");
         return;
-      case "date": cmdDate(args); return;
+      case "date": cmdDate(O); return;
       case "man": cmdMan(arg1); return;
 
       case "uname":

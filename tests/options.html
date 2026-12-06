@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8" />
+<title>CMD-ZERO — teste das opções dos comandos</title>
+<style>body{font:13px monospace;background:#111;color:#ddd;margin:10px} iframe{width:420px;height:760px;border:1px solid #444;float:right} .ok{color:#6f6} .bad{color:#f66}</style>
+</head>
+<body>
+<iframe id="game"></iframe>
+<h3>CMD-ZERO — opções dos comandos</h3>
+<p>Sirva a pasta por http e abra <code>/tests/options.html</code>. Monta uma máquina conhecida e confere a saída exata de cada opção.</p>
+<pre id="RESULT">rodando...</pre>
+<script>
+(async function () {
+  const fails = [];
+  localStorage.clear();
+  const frame = document.getElementById("game");
+  frame.src = "../index.html";
+  await new Promise((r) => (frame.onload = r));
+  const W = frame.contentWindow;
+  const CZ = W.__CZ;
+  const scr = frame.contentDocument.getElementById("consoleScreen");
+  CZ.applyNewState(Object.assign(CZ.defaultState(), { seed: 777, tutorialDone: true, osMode: "all" }));
+
+  // Máquina conhecida: troca os arquivos, processos e rede de uma fase
+  const lvl = CZ.levels.facil[1];
+  lvl.files = {
+    "log.txt": "INFO inicio\nERRO disco cheio\nINFO meio\nAVISO memoria\nERRO rede caiu\nINFO fim",
+    "poema.txt": "Sol\nOnda\nMar",
+    "dados.csv": "nome,pontos\nana,30\nbia,7\ncaio,120",
+    "esp.txt": "a   b    c",
+    "codigos.txt": "ABC-1234\nxABC-1234\nABC-12345",
+    "palavras.txt": "agendado\ndado",
+    "pontos.txt": "a.b\naxb",
+    "dup.txt": "x\nx\ny\nz\nz\nz",
+    "grande.bin": { content: "\u0001\u0002ABCDEFGHIJ\u0003xy\u0004", size: 5000 },
+    ".oculto": "x",
+    "arq.zip": { zip: { pass: "pw", files: { "dentro.txt": "conteudo zip" } } },
+    "pacote.tar.gz": { tar: { "a.txt": "aaa", "b.txt": "bbbb" } },
+    "pasta/outro.txt": "nada aqui",
+    "pasta/sub/segredo.txt": "a chave e XYZ"
+  };
+  lvl.envVars = {};
+  lvl.procs = [
+    { pid: 1, ppid: 0, user: "root", cpu: 0, cmd: "/sbin/init" },
+    { pid: 10, ppid: 1, user: "root", cpu: 0.1, cmd: "/usr/sbin/sshd" },
+    { pid: 50, ppid: 1, user: "op", cpu: 1, cmd: "pai --x" },
+    { pid: 51, ppid: 50, user: "op", cpu: 50, cmd: "filho --y" },
+    { pid: 52, ppid: 51, user: "op", cpu: 2, cmd: "neto" }
+  ];
+  lvl.net = {
+    local: { ip: "10.0.0.10" },
+    conns: [
+      { proto: "tcp", local: "0.0.0.0:22", remote: "0.0.0.0:*", state: "LISTEN" },
+      { proto: "udp", local: "0.0.0.0:53", remote: "*:*", state: "-" },
+      { proto: "tcp", local: "10.0.0.10:5000", remote: "8.8.4.4:443", state: "ESTABLISHED" }
+    ],
+    hosts: [{ ip: "10.0.0.20", names: ["web.lan"], ttl: 64, txt: ["v=abc"],
+      ports: { 22: { svc: "ssh", banner: "SSH-2.0-OpenSSH_9.6" }, 80: { svc: "http", banner: "HTTP/1.1 200 OK" } },
+      http: { "/": "<h1>oi</h1>" }, headers: { "/": { "X-Flag": "F1" } } }]
+  };
+  CZ.go("facil", 2);
+
+  // Executa e devolve { t: saída que vai para o pipe/tela, all: tudo, err: houve erro }
+  function run(cmd) {
+    CZ.runCommand("clear");
+    CZ.runCommand(cmd);
+    const lines = [...scr.children].filter((l) => l.id !== "cmdForm").slice(1);
+    const main = lines.filter((l) => l.classList.contains("line-out") || l.classList.contains("line-ok"));
+    return { t: main.map((l) => l.textContent).join("\n"), all: lines.map((l) => l.textContent).join("\n"), err: lines.some((l) => l.classList.contains("line-err")) };
+  }
+  const eq = (cmd, want) => { const r = run(cmd); if (r.t !== want || r.err) fails.push(`${cmd}\n   esperado: ${JSON.stringify(want)}\n   veio:     ${JSON.stringify(r.all)}`); };
+  const has = (cmd, ...parts) => { const r = run(cmd); parts.forEach((p) => { if (!r.all.includes(p)) fails.push(`${cmd}\n   faltou: ${JSON.stringify(p)}\n   veio:   ${JSON.stringify(r.all)}`); }); return r; };
+  const not = (cmd, ...parts) => { const r = run(cmd); parts.forEach((p) => { if (r.all.includes(p)) fails.push(`${cmd}\n   não devia ter: ${JSON.stringify(p)}\n   veio: ${JSON.stringify(r.all)}`); }); };
+  const bad = (cmd, ...parts) => { const r = run(cmd); if (!r.err) fails.push(`${cmd}\n   devia dar erro; veio: ${JSON.stringify(r.all)}`); parts.forEach((p) => { if (!r.all.includes(p)) fails.push(`${cmd}\n   erro sem ${JSON.stringify(p)}: ${JSON.stringify(r.all)}`); }); };
+
+  // ---- texto ----
+  eq("cut -c1 poema.txt", "S\nO\nM");
+  eq("cut -c2-3 poema.txt", "ol\nnd\nar");
+  eq("cut -d, -f2 dados.csv", "pontos\n30\n7\n120");
+  eq("cut -d ',' -f1,2 dados.csv", "nome,pontos\nana,30\nbia,7\ncaio,120");
+  bad("cut -x poema.txt", "opção inválida -- 'x'", "-c LISTA");
+  bad("cut -c1 -f2 poema.txt", "só uma lista");
+  bad("cut -c0 poema.txt", "lista inválida");
+  eq("cat -n poema.txt", "     1\tSol\n     2\tOnda\n     3\tMar");
+  eq("tail -n +5 log.txt", "ERRO rede caiu\nINFO fim");
+  eq("head -2 log.txt", "INFO inicio\nERRO disco cheio");
+  eq("head -n -4 log.txt", "INFO inicio\nERRO disco cheio");
+  bad("head -n abc log.txt", "número de linhas inválido");
+  has("tail -f log.txt", "INFO fim", "não crescem");
+  eq("grep -o 'ERRO [a-z]*' log.txt", "ERRO disco\nERRO rede");
+  eq("grep -xE 'ABC-[0-9]{4}' codigos.txt", "ABC-1234");
+  eq("grep -r chave pasta", "pasta/sub/segredo.txt:a chave e XYZ");
+  eq("grep -rl chave", "pasta/sub/segredo.txt");
+  eq("grep -A1 AVISO log.txt", "AVISO memoria\nERRO rede caiu");
+  eq("grep -B1 -n AVISO log.txt", "3-INFO meio\n4:AVISO memoria");
+  eq("grep -C1 memoria log.txt", "INFO meio\nAVISO memoria\nERRO rede caiu");
+  eq("grep -w dado palavras.txt", "dado");
+  eq("grep -m1 ERRO log.txt", "ERRO disco cheio");
+  eq("grep -m 1 ERRO log.txt", "ERRO disco cheio");
+  eq("grep -F a.b pontos.txt", "a.b");
+  eq("grep a.b pontos.txt", "a.b\naxb");
+  eq("grep '^INFO' log.txt", "INFO inicio\nINFO meio\nINFO fim");
+  eq("grep -c ERRO log.txt", "2");
+  eq("grep ERRO log.txt poema.txt", "log.txt:ERRO disco cheio\nlog.txt:ERRO rede caiu");
+  eq("grep -in erro log.txt", "2:ERRO disco cheio\n5:ERRO rede caiu");
+  eq("cat log.txt | grep -v INFO", "ERRO disco cheio\nAVISO memoria\nERRO rede caiu");
+  has("grep erro log.txt", "tente -i");
+  bad("grep -z x log.txt", "opção inválida -- 'z'");
+  eq("sed -n '$p' log.txt", "INFO fim");
+  eq("sed -n '/ERRO/p' log.txt", "ERRO disco cheio\nERRO rede caiu");
+  eq("sed '/INFO/d' log.txt", "ERRO disco cheio\nAVISO memoria\nERRO rede caiu");
+  eq("sed -n 2,3p log.txt", "ERRO disco cheio\nINFO meio");
+  eq("sed -n 5p log.txt", "ERRO rede caiu");
+  eq("sed 's/a/4/g' poema.txt", "Sol\nOnd4\nM4r");
+  eq("sed 's/\\(ERRO\\) \\([a-z]*\\)/\\2-\\1/' log.txt | head -2", "INFO inicio\ndisco-ERRO cheio");
+  eq("sed -E 's/(ERRO) ([a-z]+)/[\\2]/' log.txt | sed -n 2p", "[disco] cheio");
+  eq("sed -e 's/Sol/Lua/' -e '3d' poema.txt", "Lua\nOnda");
+  bad("sed 'k' poema.txt", "comando desconhecido");
+  eq("sort -t, -k2 -n dados.csv", "nome,pontos\nbia,7\nana,30\ncaio,120");
+  eq("sort -t, -k2,2nr dados.csv", "caio,120\nana,30\nbia,7\nnome,pontos");
+  eq("sort -t, -k2,2n dados.csv", "nome,pontos\nbia,7\nana,30\ncaio,120");
+  eq("sort -k2 -t, dados.csv", "caio,120\nana,30\nbia,7\nnome,pontos");
+  eq("sort -r poema.txt", "Sol\nOnda\nMar");
+  eq("sort /r poema.txt", "Sol\nOnda\nMar");
+  eq("sort -u dup.txt", "x\ny\nz");
+  eq("uniq -d dup.txt", "x\nz");
+  eq("uniq -c dup.txt", "      2 x\n      1 y\n      3 z");
+  eq("cat esp.txt | tr -s ' '", "a b c");
+  eq("cat esp.txt | tr -s ' ' | cut -d' ' -f2", "b");
+  eq("echo hello | tr '[:lower:]' '[:upper:]'", "HELLO");
+  eq("tr -d 'aeiou' poema.txt", "Sl\nOnd\nMr");
+  eq("echo abc | tr 'a-c' 'x-z'", "xyz");
+  eq("wc -l log.txt poema.txt", "6 log.txt\n3 poema.txt\n9 total");
+  eq("wc -l log.txt", "6");
+  eq("cat poema.txt | wc -l", "3");
+  eq("echo aGVsbG8= | base64 -d", "hello");
+  eq("awk -F, '{print $2}' dados.csv | head -2", "pontos\n30");
+  eq("strings -n 8 grande.bin", "ABCDEFGHIJ");
+  eq("strings -8 grande.bin", "ABCDEFGHIJ");
+  has("strings -n 11 grande.bin", "nenhum texto legível");
+
+  // ---- arquivos ----
+  has("ls -S", "grande.bin");
+  { const r = run("ls -S"); if (!r.t.startsWith("grande.bin")) fails.push(`ls -S: maior não veio primeiro: ${r.t}`); }
+  has("ls -R pasta", "pasta:", "pasta/sub:", "segredo.txt");
+  has("ls -lh grande.bin", "4.9K");
+  { const r = run("ls -1"); if (!r.t.includes("\n")) fails.push(`ls -1 não pôs um por linha: ${r.t}`); }
+  has("ls -a", ".oculto");
+  not("ls", ".oculto");
+  bad("ls -z", "opção inválida -- 'z'");
+  { const r = run("du -a pasta"); if (!r.t.includes("pasta/sub/segredo.txt") || !/\tpasta$/.test(r.t)) fails.push(`du -a pasta: ${r.t}`); }
+  { const r = run("du -s pasta"); if (!/^\d+\tpasta$/.test(r.t)) fails.push(`du -s pasta: ${r.t}`); }
+  has("unzip -l arq.zip", "dentro.txt");
+  has("unzip -p arq.zip", "password");
+  eq("unzip -p -P pw arq.zip", "conteudo zip");
+  has("tar -tvf pacote.tar.gz", "-rw-r--r-- op/op", "b.txt");
+  eq("tar -tf pacote.tar.gz", "a.txt\nb.txt");
+  run("cd pasta");
+  eq("pwd", "/pasta");
+  run("cd -");
+  eq("pwd", "/");
+  run("cd -"); // e de novo para a pasta anterior
+  eq("pwd", "/pasta");
+  run("cd");
+  CZ.go("facil", 2);
+  bad("cd -", "OLDPWD");
+
+  // ---- sistema ----
+  has("ps -fp 51", "UID", "filho --y", "    50");
+  not("ps -fp 51", "pai --x");
+  has("ps -p 999", "nenhum processo");
+  bad("ps -z", "opção inválida");
+  has("ps aux", "filho --y");
+  has("taskkill /PID 50 /T", "PID 52", "PID 51", "PID 50");
+  not("ps aux", "pai --x", "filho --y", "neto");
+  bad("kill -Z 10", "sinal inválido");
+  run("kill -9 10");
+  not("ps aux", "sshd");
+  bad("taskkill /X 1", "inválida");
+  eq("date -d @0 +%Y-%m-%d", "1970-01-01");
+  eq("date -u -d '2026-11-30 03:17:42' +%s", "1796008662");
+  bad("date amanha", "operando extra");
+
+  // ---- rede ----
+  CZ.go("facil", 2); // processos de volta
+  { const r = run("netstat -l"); if (!r.t.includes("0.0.0.0:22") || r.t.includes("8.8.4.4")) fails.push(`netstat -l: ${r.t}`); }
+  has("netstat -tp", "10/sshd", "8.8.4.4:443");
+  not("netstat -tp", ":53");
+  { const r = run("netstat -u"); if (!r.t.includes(":53") || r.t.includes(":22")) fails.push(`netstat -u: ${r.t}`); }
+  has("netstat -ano", "PID");
+  has("ss -tln", "0.0.0.0:22");
+  has("nmap -p 22,443 web.lan", "22/tcp      open    ssh", "443/tcp     closed");
+  not("nmap -p 22,443 web.lan", "80/tcp");
+  has("nmap -sV web.lan", "SSH-2.0-OpenSSH_9.6", "VERSÃO");
+  has("nmap -p- web.lan", "80/tcp");
+  bad("nmap -p abc web.lan", "lista de portas inválida");
+  has("curl -v web.lan", "> GET / HTTP/1.1", "X-Flag: F1", "<h1>oi</h1>");
+  eq("curl -s web.lan", "<h1>oi</h1>");
+  eq("curl -sI web.lan | grep X-Flag", "X-Flag: F1");
+  { const r = run("wget -q web.lan"); if (r.all !== "<h1>oi</h1>") fails.push(`wget -q: ${r.all}`); }
+  bad("curl -X POST web.lan", "opção inválida -- 'X'");
+  eq("dig +short web.lan", "10.0.0.20");
+  eq("dig -x 10.0.0.20 +short", "web.lan.");
+  eq("dig +short TXT web.lan", "\"v=abc\"");
+  has("ping -c 2 web.lan", "2 packets transmitted");
+  has("ping -n 3 web.lan", "3 packets transmitted");
+  bad("ping -c x web.lan", "inválido");
+  has("nc -v web.lan 22", "SSH-2.0");
+  has("telnet web.lan 22", "SSH-2.0");
+  eq("type poema.txt", "Sol\nOnda\nMar");
+  has("tasklist", "Nome da imagem");
+
+  // ---- Windows ----
+  eq("findstr /c:\"disco cheio\" log.txt", "ERRO disco cheio");
+  eq("findstr \"disco rede\" log.txt", "ERRO disco cheio\nERRO rede caiu");
+  eq("findstr /in erro log.txt", "2:ERRO disco cheio\n5:ERRO rede caiu");
+  eq("findstr /x Mar poema.txt", "Mar");
+  has("findstr /z Mar poema.txt", "/z ignorado", "Mar");
+  bad("dir /z", "Parâmetro inválido - /z");
+  eq("find /c \"ERRO\" log.txt", "---------- LOG.TXT: 2");
+  bad("find /z \"x\" log.txt", "formato de parâmetro incorreto");
+
+  // ---- ajuda ----
+  has("cut --help", "Opções de cut", "-c LISTA");
+  has("man cut", "-c LISTA");
+  has("findstr /?", "/c:");
+
+  const res = document.getElementById("RESULT");
+  res.className = fails.length ? "bad" : "ok";
+  res.textContent = fails.length ? `FALHOU (${fails.length}):\n\n${fails.join("\n\n")}` : "OK: todas as opções conferem";
+})().catch((e) => { const r = document.getElementById("RESULT"); r.className = "bad"; r.textContent = "ERRO NO TESTE: " + e.stack; });
+</script>
+</body>
+</html>
