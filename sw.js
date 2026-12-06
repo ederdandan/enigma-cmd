@@ -1,7 +1,7 @@
 /* CMD-ZERO — service worker: guarda os arquivos do jogo para jogar offline.
  * Mude CACHE ao publicar uma versão nova, para os jogadores receberem a atualização.
  */
-const CACHE = "cmd-zero-v9";
+const CACHE = "cmd-zero-v10";
 const FILES = [
   "./",
   "./index.html",

@@ -571,3 +571,6 @@ body.classic .console-screen .cmd-input::placeholder { color: transparent; }
 @media (max-width: 640px) {
   body.classic .console-screen .cmd-input { font-size: max(16px, calc(12.5px * var(--fs))); } /* evita zoom automático no iOS */
 }
+
+/* Ctrl (⌘) segurado: clique numa palavra do terminal insere a palavra na barra */
+body.ctrl-down .console-screen { cursor: pointer; }

@@ -41,7 +41,7 @@
     },
     {
       t: "Como Jogar — 3/4: Ferramentas",
-      b: "Cada fase ensina um comando novo. Digite help: o topo mostra o manual do que é novo NESTA FASE (como usar, sem entregar a resposta). man <comando> mostra o manual de um comando. Pipes encadeiam ferramentas: cat dados.b64 | base64 -d. Dica de celular: toque numa palavra do terminal para colocá-la na barra."
+      b: "Cada fase ensina um comando novo. Digite help: o topo mostra o manual do que é novo NESTA FASE (como usar, sem entregar a resposta). man <comando> mostra o manual de um comando. Pipes encadeiam ferramentas: cat dados.b64 | base64 -d. Atalho: toque numa palavra do terminal (no computador, Ctrl+clique) para colocá-la na barra."
     },
     {
       t: "Como Jogar — 4/4: Estrelas e Moedas",
@@ -525,7 +525,7 @@
     if (rec) appendLine(`Fase já resolvida (${starStr(rec.stars)}). Pode jogar de novo, mas sem moedas.`, "line-dim");
     if (!tutorialActive()) {
       const c = cmdNames();
-      appendLine(`Comece com '${c.ls}' para listar e '${c.read} <arquivo>' para ler. Toque numa palavra do terminal para usá-la.`, "line-dim");
+      appendLine(`Comece com '${c.ls}' para listar e '${c.read} <arquivo>' para ler. ${COARSE ? "Toque" : "Ctrl+clique"} numa palavra do terminal para usá-la.`, "line-dim");
       const novo = phaseManual(lvl).map((t) => t.split(":")[0]);
       if (novo.length) appendLine(`Novo nesta fase: ${novo.join(", ")}. Digite help para ver como usar.`, "line-warn");
       if (state.classic) appendLine(`Para responder, digite a resposta aqui mesmo, como um comando (formato: ${lvl.format}).`, "line-dim");
@@ -1025,6 +1025,19 @@
     if (!inp) return;
     inp.type = on ? "password" : "text";
     inp.placeholder = on ? "Senha do ssh (Enter envia, Esc cancela)" : "Digite um comando (ex: help)";
+  }
+
+  // Ctrl+C: descarta o que foi digitado e mostra a linha com ^C, como o bash
+  function interruptLine(answerBar) {
+    if (cancelPassword()) return;
+    if (answerBar) { $("hashInput").value = ""; return; }
+    const inp = $("cmdInput");
+    appendLine(`${getPromptLabel()} ${inp.value}^C`, "line-cmd");
+    inp.value = "";
+    $("acBox").classList.remove("open");
+    run.acItems = [];
+    run.histIndex = state.history.length;
+    if (!COARSE) inp.focus({ preventScroll: true });
   }
 
   function cancelPassword() {
@@ -3358,10 +3371,27 @@
     runCommand(b.dataset.cmd);
   });
 
+  // Toque (celular) numa palavra do terminal coloca a palavra na barra. Com mouse, o clique simples
+  // só põe o cursor na barra; Ctrl+clique (⌘+clique no Mac) insere a palavra.
+  let lastPointer = "";
+  $("consoleScreen").addEventListener("pointerdown", (e) => { lastPointer = e.pointerType; });
+  $("consoleScreen").title = COARSE ? "Toque numa palavra para colocá-la na barra" : "Ctrl+clique (⌘+clique no Mac) numa palavra para colocá-la na barra";
+  const setCtrl = (e) => document.body.classList.toggle("ctrl-down", !!(e.ctrlKey || e.metaKey));
+  document.addEventListener("keydown", setCtrl);
+  document.addEventListener("keyup", setCtrl);
+  window.addEventListener("blur", () => document.body.classList.remove("ctrl-down"));
+
   $("consoleScreen").addEventListener("click", (e) => {
     if (e.target.closest && e.target.closest("#cmdForm")) return; // clique no próprio prompt (terminal clássico)
     const sel = window.getSelection();
     if (sel && sel.toString()) return;
+    const mouse = lastPointer === "mouse";
+    lastPointer = "";
+    if (mouse && !(e.ctrlKey || e.metaKey)) {
+      const bar = run.lastInput === "hash" && !state.classic ? $("hashInput") : $("cmdInput");
+      bar.focus({ preventScroll: true });
+      return;
+    }
     const tok = tokenAt(e.clientX, e.clientY);
     if (tok) insertToken(tok);
     else if (state.classic && e.target.id !== "cmdInput") $("cmdInput").focus({ preventScroll: true });
@@ -3505,6 +3535,19 @@
       if (e.target === m || e.target.closest("[data-close]")) closeModal(m.id);
     });
   });
+  // Ctrl+C como no terminal: com texto selecionado, copia; sem seleção, interrompe a linha (^C)
+  document.addEventListener("keydown", (e) => {
+    if (e.defaultPrevented || !e.ctrlKey || e.metaKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== "c") return;
+    if (document.querySelector(".modal-backdrop.open")) return;
+    const a = document.activeElement;
+    const inField = a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA");
+    if (inField && a.selectionStart !== a.selectionEnd) return; // copia o trecho selecionado no campo
+    if (inField && a.id !== "cmdInput" && a.id !== "hashInput") return; // outros campos: Ctrl+C normal
+    if (String(window.getSelection() || "")) return; // copia o texto selecionado no terminal
+    e.preventDefault();
+    interruptLine(a && a.id === "hashInput");
+  });
+
   document.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return;
     const open = [...document.querySelectorAll(".modal-backdrop.open")].pop();

@@ -73,12 +73,38 @@ Joga as 60 fases usando só o que o terminal mostra, testa o tutorial, conquista
   rng.setStart(envLine.firstChild, 0);
   rng.setEnd(envLine.firstChild, 3);
   const rect = rng.getBoundingClientRect();
-  D.getElementById("cmdInput").value = "";
-  envLine.dispatchEvent(new W.MouseEvent("click", { bubbles: true, clientX: rect.left + 2, clientY: rect.top + rect.height / 2 }));
-  const inserted = D.getElementById("cmdInput").value;
   const firstVal = envLine.textContent.split("\n")[0].split("=")[1];
-  check(inserted === firstVal, `tocar-para-inserir: inseriu '${inserted}', esperado '${firstVal}'`);
+  const pos = { bubbles: true, clientX: rect.left + 2, clientY: rect.top + rect.height / 2 };
+  const tap = (type, extra) => {
+    D.getElementById("cmdInput").value = "";
+    envLine.dispatchEvent(new W.PointerEvent("pointerdown", Object.assign({ pointerType: type }, pos)));
+    envLine.dispatchEvent(new W.MouseEvent("click", Object.assign({}, pos, extra)));
+    return D.getElementById("cmdInput").value;
+  };
+  const insTouch = tap("touch");
+  check(insTouch === firstVal, `tocar-para-inserir (toque): inseriu '${insTouch}', esperado '${firstVal}'`);
+  D.getElementById("cmdInput").blur();
+  const insMouse = tap("mouse");
+  check(insMouse === "", `clique de mouse não devia inserir: inseriu '${insMouse}'`);
+  check(D.activeElement === D.getElementById("cmdInput"), "clique de mouse no terminal não pôs o cursor na barra");
+  const insCtrl = tap("mouse", { ctrlKey: true });
+  check(insCtrl === firstVal, `Ctrl+clique: inseriu '${insCtrl}', esperado '${firstVal}'`);
   D.getElementById("cmdInput").value = "";
+
+  // Ctrl+C: sem seleção interrompe a linha (^C); com trecho selecionado no campo, deixa copiar
+  const ci = D.getElementById("cmdInput");
+  const ctrlC = () => ci.dispatchEvent(new W.KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true }));
+  W.getSelection().removeAllRanges();
+  ci.focus();
+  ci.value = "ls -la";
+  ci.setSelectionRange(6, 6);
+  ctrlC();
+  check(ci.value === "" && /ls -la\^C$/.test(scr.lastElementChild.textContent), `Ctrl+C não interrompeu: campo '${ci.value}', última linha '${scr.lastElementChild.textContent}'`);
+  ci.value = "cat x";
+  ci.setSelectionRange(0, 3);
+  ctrlC();
+  check(ci.value === "cat x", "Ctrl+C com texto selecionado no campo apagou em vez de deixar copiar");
+  ci.value = "";
 
   // ---------- 3. Resolver as 60 fases só com o que o terminal mostra ----------
   // ?alt troca os modos, para cada fase ser resolvida também com a outra família de comandos
